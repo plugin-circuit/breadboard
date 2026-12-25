@@ -39,6 +39,11 @@ clap_window open(uint32_t width, uint32_t height) {
 	return {CLAP_WINDOW_API_COCOA, {(__bridge void *)window.contentView}};
 }
 
+void close(const clap_window &) {
+	[window close];
+	window = nil;
+}
+
 void pump(double seconds, const std::function<void()> &eachRound) {
 	@autoreleasepool {
 		[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];

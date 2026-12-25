@@ -75,6 +75,11 @@ clap_window open(uint32_t width, uint32_t height) {
 	return w;
 }
 
+void close(const clap_window &window) {
+	XDestroyWindow(display, window.x11);
+	XSync(display, False);
+}
+
 void pump(double seconds, const std::function<void()> &eachRound) {
 	const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
 	do {

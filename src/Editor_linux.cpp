@@ -22,17 +22,43 @@ namespace breadboard {
 
 namespace {
 
+// X errors in here are ignored: a host may destroy its window, and ours in it, before it tells us, and GTK ends the whole
+// process at an error nobody expects. At the end the server has done everything, so nothing of ours arrives after the
+// host's next step.
+struct Trap {
+	GdkDisplay *const display = gdk_display_get_default();
+	Trap() { gdk_x11_display_error_trap_push(display); }
+	~Trap() {
+		XSync(GDK_DISPLAY_XDISPLAY(display), False);
+		gdk_x11_display_error_trap_pop_ignored(display);
+	}
+};
+
+// If the host has destroyed the window, GTK mustn't hear of it: it would free what is ours to close.
+bool exists(GtkWidget *plug) {
+	GdkDisplay *display = gdk_display_get_default();
+	GdkWindow *window = gtk_widget_get_window(plug);
+	if (!window) return false;
+	XWindowAttributes attributes;
+	gdk_x11_display_error_trap_push(display);
+	const bool found = XGetWindowAttributes(GDK_DISPLAY_XDISPLAY(display), GDK_WINDOW_XID(window), &attributes);
+	gdk_x11_display_error_trap_pop_ignored(display);
+	return found;
+}
+
 class LinuxEditor final : public Editor {
 public:
 	explicit LinuxEditor(Plugin &p) : plugin(p) {}
 	~LinuxEditor() override {
+		if (!gdk_display_get_default()) return; // no display: nothing was made
+		const Trap trap;
 		timer = {};
 		plugin.releaseNotes();
 		if (question) gtk_widget_destroy(question);
 		if (dialog) g_object_unref(dialog);
 		if (web && view()) gtk_container_remove(GTK_CONTAINER(gtk_widget_get_parent(view())), view());
 		web.reset();
-		if (window) gtk_widget_destroy(window);
+		if (window) gtk_widget_destroy(std::exchange(window, nullptr));
 		pump(); // the window goes now, before the host closes its own
 	}
 
@@ -89,7 +115,7 @@ public:
 
 	void pump() override {
 		// inside a GLib loop (the standalone app's, or a GTK host's) everything runs without our help
-		if (g_main_depth() > 0) return;
+		if (g_main_depth() > 0 || (window && GTK_IS_PLUG(window) && !exists(window))) return;
 		for (int i = 0; i < 200 && g_main_context_iteration(nullptr, FALSE); ++i) {}
 	}
 
@@ -141,6 +167,7 @@ private:
 	GtkWidget *view() const { return static_cast<GtkWidget *>(web->getViewHandle()); }
 
 	void map(bool visible) {
+		const Trap trap; // hidden as the first step of closing
 		auto *inner = gtk_widget_get_window(window);
 		(visible ? XMapWindow : XUnmapWindow)(GDK_WINDOW_XDISPLAY(inner), GDK_WINDOW_XID(inner));
 		XFlush(GDK_WINDOW_XDISPLAY(inner));

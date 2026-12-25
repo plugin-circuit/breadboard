@@ -142,6 +142,8 @@ clap_window open(uint32_t width, uint32_t height) {
 	return w;
 }
 
+void close(const clap_window &w) { DestroyWindow(HWND(w.win32)); }
+
 void pump(double seconds, const std::function<void()> &eachRound) {
 	const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
 	do {

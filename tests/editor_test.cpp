@@ -334,6 +334,16 @@ int main(int argc, char **argv) {
 		waitFor("and goes on", [&] { return js(web, "document.getElementById('start').open") == "0" && text("patch") == "Test One"; });
 		gui->destroy(again.plugin);
 	}
+	{ // a host that destroys its window, and ours in it, long before it tells the plugin
+		gui = (const clap_plugin_gui *)h.plugin->get_extension(h.plugin, CLAP_EXT_GUI);
+		CHECK(gui->create(h.plugin, kWindowApi, false) && gui->set_parent(h.plugin, &parent));
+		pump(1);
+		testwindow::close(parent);
+		pump(0.3);
+		gui->hide(h.plugin);
+		gui->destroy(h.plugin);
+		pump(0.3);
+	}
 	h.stop();
 	std::error_code ec;
 	fs::current_path(home.parent_path(), ec);

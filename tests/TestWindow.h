@@ -10,6 +10,7 @@ namespace testwindow {
 
 void start(); // first of all
 clap_window open(uint32_t width, uint32_t height);
+void close(const clap_window &window);
 
 // runs the system's events; `eachRound` stands for what else the host does meanwhile (its timers)
 void pump(double seconds, const std::function<void()> &eachRound);
