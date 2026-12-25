@@ -7,6 +7,9 @@
 #include <choc/gui/choc_MessageLoop.h>
 #include <choc/gui/choc_WebView.h>
 
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp")
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -64,9 +67,16 @@ void answerDialogs() {
 			DWORD process = 0;
 			GetWindowThreadProcessId(dialog, &process);
 			if (process != GetCurrentProcessId() || !IsWindowVisible(dialog)) continue;
-			Sleep(300);
-			if (!target.empty())
-				if (HWND name = childOf(dialog, L"Edit")) SendMessageW(name, WM_SETTEXT, 0, LPARAM(target.c_str()));
+			Sleep(500);
+			// the dialog fills in its own suggestion while it opens: until ours stays
+			for (int tries = 0; tries < 20 && !target.empty(); ++tries) {
+				const HWND name = childOf(dialog, L"Edit");
+				wchar_t now[1024] = {};
+				if (name) SendMessageW(name, WM_GETTEXT, 1024, LPARAM(now));
+				if (target == now) break;
+				if (name) SendMessageW(name, EM_SETSEL, 0, -1), SendMessageW(name, EM_REPLACESEL, FALSE, LPARAM(target.c_str()));
+				Sleep(250);
+			}
 			PostMessageW(dialog, WM_COMMAND, target.empty() ? IDCANCEL : IDOK, 0);
 			Sleep(500);
 			break;
@@ -74,11 +84,40 @@ void answerDialogs() {
 	}
 }
 
+// a crash says nothing on Windows: where each exception comes from, in any module (some are caught and harmless)
+LONG CALLBACK report(EXCEPTION_POINTERS *e) {
+	static std::atomic<int> reports{0};
+	const DWORD code = e->ExceptionRecord->ExceptionCode;
+	if ((code != 0xe06d7363 /* C++ */ && code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_STACK_OVERFLOW) || reports++ >= 6) return EXCEPTION_CONTINUE_SEARCH;
+	const HANDLE process = GetCurrentProcess();
+	static const bool ready = SymInitialize(process, nullptr, TRUE);
+	SymRefreshModuleList(process);
+	std::fprintf(stderr, "exception %08lx on thread %lu%s\n", code, GetCurrentThreadId(), ready ? "" : " (no symbols)");
+	CONTEXT context = *e->ContextRecord;
+	STACKFRAME64 frame{};
+	frame.AddrPC = {context.Rip, 0, AddrModeFlat}, frame.AddrFrame = {context.Rbp, 0, AddrModeFlat}, frame.AddrStack = {context.Rsp, 0, AddrModeFlat};
+	for (int i = 0; i < 24 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &frame, &context, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr); ++i) {
+		alignas(SYMBOL_INFO) char space[sizeof(SYMBOL_INFO) + 512] = {};
+		auto *symbol = reinterpret_cast<SYMBOL_INFO *>(space);
+		symbol->SizeOfStruct = sizeof(SYMBOL_INFO), symbol->MaxNameLen = 500;
+		IMAGEHLP_LINE64 line{sizeof(line)};
+		IMAGEHLP_MODULE64 module{sizeof(module)};
+		DWORD64 offset = 0;
+		DWORD column = 0;
+		SymGetModuleInfo64(process, frame.AddrPC.Offset, &module);
+		const bool named = SymFromAddr(process, frame.AddrPC.Offset, &offset, symbol), placed = SymGetLineFromAddr64(process, frame.AddrPC.Offset, &column, &line);
+		std::fprintf(stderr, "  %s!%s %s:%lu\n", module.ModuleName, named ? symbol->Name : "?", placed ? line.FileName : "", placed ? line.LineNumber : 0);
+	}
+	std::fflush(stderr);
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
 std::string quoted(const std::string &text) { return choc::json::toString(choc::value::createString(text)); }
 
 } // namespace
 
 void start() {
+	AddVectoredExceptionHandler(1, report);
 	OleInitialize(nullptr);
 	choc::messageloop::initialise();
 	const char *bun = std::getenv("BREADBOARD_TEST_BUN"), *script = std::getenv("BREADBOARD_TEST_DEVTOOLS");

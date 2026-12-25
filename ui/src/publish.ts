@@ -101,7 +101,7 @@ export function setUpPublishing(hello: Hello, page: Page): (published: Published
         author: values.author,
         user,
         bundle: base64(bundle),
-        fileName: `${plugin.name.replace(/[/:\\]+/g, "-")}.wclap.tar.gz`,
+        fileName: `${plugin.name.replace(/[/:\\*?"<>|]+/g, "-")}.wclap.tar.gz`,
         meta: JSON.stringify(meta),
       })
     } catch (e) {

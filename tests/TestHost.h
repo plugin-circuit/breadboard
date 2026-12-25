@@ -20,6 +20,8 @@
 #		define NOMINMAX
 #	endif
 #	include <windows.h>
+#	include <timeapi.h>
+#	pragma comment(lib, "winmm")
 #else
 #	include <dlfcn.h>
 #	include <execinfo.h>
@@ -204,6 +206,9 @@ struct TestHost {
 	void start() {
 		CHECK(plugin->activate(plugin, kRate, 1, kFrames));
 		recorded.reserve(size_t(kRate) * 120);
+#if defined(_WIN32)
+		timeBeginPeriod(1);
+#endif
 		run = true;
 		++audioThreads;
 		audio = std::thread([this] { audioLoop(); });
@@ -272,7 +277,11 @@ struct TestHost {
 				position += kFrames;
 				if (recorded.size() + kFrames <= recorded.capacity()) recorded.insert(recorded.end(), out[0], out[0] + kFrames);
 			}
+#if defined(_WIN32) // its shortest sleep is a millisecond or two, and only after asking
+			if (position / kFrames % 8 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#else
 			std::this_thread::sleep_for(std::chrono::microseconds(200));
+#endif
 		}
 		plugin->stop_processing(plugin);
 	}
