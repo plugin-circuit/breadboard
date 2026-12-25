@@ -402,3 +402,7 @@ summary {
   background: var(--c-accent-soft);
   color: var(--p-violet-300);
 }
+/* a view of Plugin Circuit */
+[data-embedded] :is(h1, #agents, #publish-button) {
+  display: none;
+}

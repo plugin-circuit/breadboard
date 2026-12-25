@@ -28,6 +28,12 @@
 #	include <pthread.h>
 #endif
 
+// Plugin Circuit's test of its Build view uses this host too
+#ifndef TEST_BINARY
+#	define TEST_BINARY "Breadboard"
+#	define TEST_PLUGIN_ID "studio.plugincircuit.breadboard."
+#endif
+
 inline std::atomic<int> audioAllocations{0};
 inline void *firstStack[40];
 inline int firstStackSize = 0;
@@ -143,7 +149,7 @@ struct TestHost {
 			auto *e = (const clap_plugin_entry *)GetProcAddress(lib, "clap_entry");
 #else
 #	if defined(__APPLE__)
-			void *lib = dlopen((bundle + "/Contents/MacOS/Breadboard").c_str(), RTLD_NOW);
+			void *lib = dlopen((bundle + "/Contents/MacOS/" TEST_BINARY).c_str(), RTLD_NOW);
 #	else
 			void *lib = dlopen(bundle.c_str(), RTLD_NOW);
 #	endif
@@ -203,7 +209,7 @@ struct TestHost {
 		        [](const clap_host *, const char *id) -> const void * { return !std::strcmp(id, CLAP_EXT_PARAMS) ? (const void *)&hostParams : !std::strcmp(id, CLAP_EXT_GUI) ? (const void *)&hostGui : !std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) ? &hostTimers : nullptr; },
 		        [](const clap_host *) {}, [](const clap_host *) {}, [](const clap_host *h) { of(h).callback = true; }};
 		auto *factory = (const clap_plugin_factory *)entry(bundle)->get_factory(CLAP_PLUGIN_FACTORY_ID);
-		plugin = factory->create_plugin(factory, &host, ("studio.plugincircuit.breadboard." + (app ? "synth" : kind)).c_str());
+		plugin = factory->create_plugin(factory, &host, (TEST_PLUGIN_ID + (app ? "synth" : kind)).c_str());
 		CHECK(plugin && plugin->init(plugin));
 		state = (const clap_plugin_state *)plugin->get_extension(plugin, CLAP_EXT_STATE);
 		params = (const clap_plugin_params *)plugin->get_extension(plugin, CLAP_EXT_PARAMS);

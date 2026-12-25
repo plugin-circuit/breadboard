@@ -243,4 +243,4 @@ export function setUpInterface(options: { levels: () => [number, number]; canPla
   }
 }
 
-const frameScript = fetch("/frame.js").then((response) => response.text())
+const frameScript = fetch("frame.js").then((response) => response.text())

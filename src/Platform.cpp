@@ -13,6 +13,11 @@
 #	endif
 #endif
 
+// next to the binary; Plugin Circuit, which has the page as a view, sets its own
+#ifndef BREADBOARD_RESOURCES
+#	define BREADBOARD_RESOURCES "Breadboard.resources"
+#endif
+
 namespace breadboard::platform {
 
 namespace fs = std::filesystem;
@@ -58,8 +63,8 @@ fs::path binary() {
 fs::path resources() {
 	const auto folder = binary().parent_path();
 #if !defined(__APPLE__)
-	if (folder.filename() == "Breadboard.resources") return folder; // breadboard-mcp
-	return folder / "Breadboard.resources";
+	if (folder.filename() == BREADBOARD_RESOURCES) return folder; // breadboard-mcp
+	return folder / BREADBOARD_RESOURCES;
 #else
 	return folder.parent_path() / "Resources" / "breadboard";
 #endif

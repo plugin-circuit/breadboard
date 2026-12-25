@@ -176,7 +176,7 @@ async function serve(request: AgentRequest) {
 
 // --- compiling --------------------------------------------------------------------------------------------------
 
-const worker = new Worker("/compiler.worker.js", { type: "module" })
+const worker = new Worker("compiler.worker.js", { type: "module" })
 let latest = 0
 let busy = false
 let queued = false
@@ -405,7 +405,6 @@ function showKeyboard() {
 
 // --- start ------------------------------------------------------------------------------------------------------
 
-const PLUGINS: Record<Kind, string> = { synth: "Breadboard", effect: "Breadboard FX", midi: "Breadboard MIDI" }
 const KINDS: Record<Kind, string> = { synth: "a synth", effect: "an audio effect", midi: "a MIDI effect" }
 const HINTS: Record<Kind, string> = {
   synth: "",
@@ -421,6 +420,10 @@ const EXAMPLES: Record<Kind, Record<string, string>> = {
 const isKind = (text: string | undefined): text is Kind => text !== undefined && text in KINDS
 
 const hello = await host.hello()
+const PLUGINS: Record<Kind, string> = hello.embedded
+  ? { synth: "Plugin Circuit Synth", effect: "Plugin Circuit FX", midi: "Breadboard MIDI" }
+  : { synth: "Breadboard", effect: "Breadboard FX", midi: "Breadboard MIDI" }
+document.body.toggleAttribute("data-embedded", Boolean(hello.embedded))
 revision = hello.revision
 const ui = setUpInterface({
   levels: () => [levels[0] ?? 0, levels[1] ?? 0],
@@ -460,7 +463,7 @@ menu.addEventListener("change", () => {
   if (text !== undefined) begin(text)
 })
 byId("run").addEventListener("click", run)
-if (hello.app || hello.home !== "effect") showKeyboard()
+if (!hello.embedded && (hello.app || hello.home !== "effect")) showKeyboard()
 byId("meter").hidden = !hello.app && hello.home === "midi" // it makes no sound
 
 for (const button of startDialog.querySelectorAll<HTMLButtonElement>("[data-kind]")) {
@@ -536,6 +539,7 @@ setSource(hello.source)
 if (!hello.source || (hello.app && hello.firstTime))
   askKind(`Continue with ${declared(source(), "name") || "the last patch"}`)
 if (!hello.source) say("")
+else if (hello.embedded && !hello.playing) say("Run it to hear it in place of the loaded plugin")
 else if (source() !== hello.compiled) run()
 else say("Restored with the project", "ok")
 void poll()

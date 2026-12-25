@@ -12,7 +12,7 @@ export type CompileReply =
 // faustwasm looks for `window` to tell a browser from Node
 Object.assign(globalThis, { window: globalThis })
 
-const base = new URL("/", self.location.href).href
+const base = new URL("./", self.location.href).href
 const bytes = async (path: string) => {
   const response = await fetch(base + path)
   if (!response.ok) throw new Error(`${path} is missing (${response.status})`)

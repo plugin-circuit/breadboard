@@ -49,6 +49,8 @@ export type Hello = {
   helper: string
   home: Kind // the plugin the DAW inserted
   app: boolean // the app takes every kind
+  embedded?: boolean // a view of Plugin Circuit, which has its own header and keyboard
+  playing?: boolean // embedded: false while a plugin of the catalog is loaded
   firstTime: boolean // the window opens for the first time
   source: string
   interface: Interface
@@ -88,7 +90,9 @@ const tokenElement = document.querySelector<HTMLMetaElement>('meta[name="token"]
 const token = tokenElement?.content ?? ""
 tokenElement?.remove()
 
-const request = <T>(command: string, args: object = {}) => window.breadboardRequest(command, args, token) as Promise<T>
+// inside Plugin Circuit this page is a frame of its page, which has the connection
+const native = window.parent
+const request = <T>(command: string, args: object = {}) => native.breadboardRequest(command, args, token) as Promise<T>
 
 export const host = {
   hello: () => request<Hello>("hello"),
