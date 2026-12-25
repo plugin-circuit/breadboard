@@ -22,13 +22,20 @@ const bytes = async (path: string) => {
 async function start() {
   const url = `${base}faust/index.js`
   const faust = (await import(url)) as typeof FaustWasm
-  const [module, single, double, licence] = await Promise.all([
+  const [module, single, double, threadsSingle, threadsDouble, licence] = await Promise.all([
     faust.instantiateFaustModuleFromFile(`${base}faust/libfaust-wasm.js`),
     bytes("adapter/single.wasm"),
     bytes("adapter/double.wasm"),
+    bytes("adapter/threads-single.wasm"),
+    bytes("adapter/threads-double.wasm"),
     bytes("adapter/LICENSE"),
   ])
-  const adapter: Adapter = { single, double, licence: new TextDecoder().decode(licence) }
+  const adapter: Adapter = {
+    single,
+    double,
+    threads: { single: threadsSingle, double: threadsDouble },
+    licence: new TextDecoder().decode(licence),
+  }
   return { faust, adapter, compiler: new faust.FaustCompiler(new faust.LibFaust(module)) }
 }
 const ready = start()

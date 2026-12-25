@@ -41,6 +41,7 @@ export function makeApi(params: Param[], send: Send) {
   }
   const listeners = new Set<(state: State) => void>()
   const held = new Set<number>() // params in a gesture
+  const setAt = new Map<number, number>() // when the page set a param last
   const find = (ref: Ref) => {
     const found = params.find((p) => p.id === ref) ?? params.find((p) => p.name === ref)
     if (!found) throw new Error(`There is no control "${ref}". There are: ${params.map((p) => p.name).join(", ")}`)
@@ -61,6 +62,7 @@ export function makeApi(params: Param[], send: Send) {
       if (!Number.isFinite(value)) throw new Error(`"${ref}" can't be set to ${value}`)
       const inside = Math.min(max, Math.max(min, stepped ? Math.round(value) : value))
       state.values[id] = inside
+      setAt.set(id, performance.now())
       const alone = !held.has(id)
       if (alone) send.begin(id)
       send.set(id, inside)
@@ -80,7 +82,9 @@ export function makeApi(params: Param[], send: Send) {
   }
   const update = (news: Partial<State>) => {
     const values = { ...state.values, ...news.values }
-    for (const id of held) values[id] = state.values[id] ?? 0 // under the user's hand: theirs
+    // under the user's hand: theirs, and for a moment after, while older values may still be on their way
+    const recent = [...setAt].filter(([, at]) => performance.now() - at < 1000).map(([id]) => id)
+    for (const id of [...held, ...recent]) values[id] = state.values[id] ?? 0
     Object.assign(state, news, { values })
     for (const listener of listeners) listener(state)
   }

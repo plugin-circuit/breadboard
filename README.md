@@ -31,7 +31,7 @@ The window first asks what to build and starts from an example. What a patch is 
 
 ## Publish
 
-"Publish" makes the patch a WCLAP of its own (`ui/src/publish.ts`): saved as `<Name>.wclap.tar.gz`, or uploaded to Plugin
+"Publish" makes the patch a threaded WCLAP of its own (`ui/src/publish.ts`): saved as `<Name>.wclap.tar.gz`, or uploaded to Plugin
 Circuit (`POST /v1/uploads`, see the website repo's `docs/API.md`).
 
 - Name, author, version, description and licence are written into the code as `declare` lines.
@@ -98,6 +98,12 @@ tools, `breadboard-mcp call <tool> [name=value]...` runs one.
 - It speaks MCP 2026-07-28 and the older versions with an `initialize` handshake.
 - Agents that only run on the web can't launch it; they would need a hosted relay.
 - A DAW that sandboxes its plugins may block the socket; the app is unaffected. Not tested in DAWs yet.
+
+## The plugin adapter
+
+What turns compiled Faust into a WCLAP is [our fork](https://github.com/plugin-circuit/faustwasm-webclap/tree/plugin-circuit)
+of `faustwasm-webclap` (MIT), which adds the threaded build. Its package is in `ui/vendor/`, named after the fork's commit:
+`npm run build && npm pack` there makes it.
 
 ## Faust's licence
 

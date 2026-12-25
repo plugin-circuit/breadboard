@@ -263,7 +263,7 @@ int main(int argc, char **argv) {
 		saveTo = [NSURL fileURLWithPath:@((home + "/saved.wclap.tar.gz").c_str())];
 		click("[data-publish=export]");
 		waitFor("saved as a file", [&] { return message().rfind("Saved to ", 0) == 0; });
-		CHECK(std::system(("cd '" + home + "' && tar xzf saved.wclap.tar.gz && grep -q breadboard.test-author.test-one module.wasm && "
+		CHECK(std::system(("cd '" + home + "' && tar xzf saved.wclap.tar.gz && grep -q breadboard.test-author.test-one module.wasm && grep -q wclap_thread_attach module.wasm && "
 		                                    "grep -q 'Licence: MIT' LICENSE && grep -q 'Mani Weber' LICENSE").c_str()) == 0);
 		CHECK(js(web, "document.querySelector('.cm-content').textContent.includes('declare author \"Tést Author\";')") == "1", "the code says who made it");
 		CHECK(std::system(("cd '" + home + "' && test ! -e index.html").c_str()) == 0, "generic: no page");

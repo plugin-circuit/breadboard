@@ -1,11 +1,14 @@
 // Faust source -> WCLAP module. Shared by the page's worker and the command line (compile-cli.ts).
 import { compilePlugin, librariesUsed, libraryNotices, pluginPackage, tar, toCheck } from "@faustwave/faustwasm-webclap"
-import { notices } from "@faustwave/faustwasm-webclap/notices"
+import { threadsNotices } from "@faustwave/faustwasm-webclap/notices"
 import type * as FaustWasm from "@grame/faustwasm"
 import { customDocument, sizeOf } from "./custom/document"
 
 export type Kind = "synth" | "effect" | "midi"
-export type Adapter = { single: Uint8Array; double: Uint8Array; licence?: string } // licence: its text, for bundles
+type Precisions = { single: Uint8Array; double: Uint8Array }
+// Published plugins are threaded: a host can play them on an instance of their own, so work on the main thread never
+// holds up the sound. Breadboard's own player takes the single-threaded ones: they compile and swap faster.
+export type Adapter = Precisions & { threads?: Precisions; licence?: string } // licence: its text, for bundles
 export type Compiled = {
   module: Uint8Array<ArrayBuffer>
   name: string
@@ -33,7 +36,8 @@ export async function compile(
   adapter: Adapter,
   source: string,
 ): Promise<Compiled> {
-  const built = await build(faust, compiler, adapter, source, "studio.plugincircuit.breadboard.patch")
+  const { single, double } = adapter
+  const built = await build(faust, compiler, { single, double }, source, "studio.plugincircuit.breadboard.patch")
   const features = built.description.features ?? []
   return {
     module: built.module,
@@ -55,6 +59,7 @@ export async function bundle(
   id: string,
   page?: { html: string; script: string }, // its own interface, and custom/published.ts built
 ): Promise<Bundle> {
+  if (!adapter.threads) throw new Error("The threaded plugin adapter is missing")
   const built = await build(faust, compiler, adapter, source, id, page && sizeOf(page.html))
   const { name, vendor, version } = built.info
   const licence = [
@@ -62,7 +67,7 @@ export async function bundle(
     `Licence: ${built.declared.license ?? "not stated"}`,
     "It contains the following third-party code.",
     `# faustwasm-webclap, the plugin adapter\n\n${adapter.licence ?? ""}`,
-    notices,
+    threadsNotices,
     libraryNotices(built.faust, built.effect),
   ].join("\n\n")
   const files = new Map<string, Uint8Array>()

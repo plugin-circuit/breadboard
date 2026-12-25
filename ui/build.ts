@@ -42,6 +42,9 @@ await Promise.all([
   copy(join(here, "src/faust-notice.txt"), "faust/NOTICE.txt"),
   copy(join(adapter, "dist/faustwasm-webclap.wasm"), "adapter/single.wasm"),
   copy(join(adapter, "dist/faustwasm-webclap-double.wasm"), "adapter/double.wasm"),
+  copy(join(adapter, "dist/faustwasm-webclap-threads.wasm"), "adapter/threads-single.wasm"),
+  copy(join(adapter, "dist/faustwasm-webclap-threads-double.wasm"), "adapter/threads-double.wasm"),
+  copy(join(adapter, "dist/THIRD-PARTY-NOTICES-threads.md"), "adapter/THIRD-PARTY-NOTICES-threads.md"),
   copy(join(adapter, "LICENSE"), "adapter/LICENSE"),
   copy(join(adapter, "dist/THIRD-PARTY-NOTICES.md"), "adapter/THIRD-PARTY-NOTICES.md"),
 ])

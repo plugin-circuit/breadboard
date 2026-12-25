@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 
@@ -36,6 +37,34 @@ int main(int argc, char **argv) {
 	};
 	countAudioAllocations();
 	const auto a = patch("tone-a"), b = patch("tone-b");
+
+	for (const char *name : {"tone-a", "ladder", "gain-fx", "chord"}) { // published plugins are threaded, and sound the same
+		const auto published = patch(std::string(name) + ".wclap/module");
+		const std::string kind = !std::strcmp(name, "gain-fx") ? "fx" : !std::strcmp(name, "chord") ? "midi" : "synth";
+		std::vector<float> sounds[2];
+		size_t notes[2] = {};
+		for (int threaded : {0, 1}) {
+			TestHost h(bundle, kind);
+			h.input = 0.25f;
+			CHECK(h.load(threaded ? published : patch(name)), "%s", name);
+			h.start();
+			h.record(9600);
+			h.takeSent();
+			if (kind != "fx") h.note(57, true);
+			sounds[threaded] = h.record(24000);
+			for (int i = 0; threaded && i < 20; ++i) { // the project is saved while it plays
+				h.save();
+				h.record(512);
+			}
+			notes[threaded] = h.takeSent().size();
+			h.stop();
+		}
+		CHECK(notes[1] >= notes[0] && (kind != "midi" || notes[1] > 0), "%s: %zu and %zu notes", name, notes[0], notes[1]);
+		if (kind != "midi") CHECK(peak(sounds[1]) > 0.005, "%s is silent", name);
+		float apart = 0;
+		for (size_t i = 0; i < sounds[0].size(); ++i) apart = std::max(apart, std::abs(sounds[0][i] - sounds[1][i]));
+		CHECK(apart < 1e-6, "%s differs by %f", name, apart);
+	}
 
 	{
 		TestHost h(bundle, "synth");
