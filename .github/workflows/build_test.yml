@@ -56,7 +56,7 @@ jobs:
       - uses: plugin-circuit/ci-actions/cmake-build@v0.1.2
         with:
           BUILD_TYPE: RelWithDebInfo
-          CMAKE_BUILD_ARGS: -DBREADBOARD_PLUGIN_SOURCE_DIR=${{ github.workspace }}/plugin
+          CMAKE_BUILD_ARGS: -DBREADBOARD_PLUGIN_SOURCE_DIR=plugin
           KEEP_GOING: true
       # only our own tests: the plugin repo's run in its own workflow
       - name: test

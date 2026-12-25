@@ -144,6 +144,10 @@ void picture(Web web, const std::string &file, const std::function<void()> &each
 	GdkWindow *root = gdk_get_default_root_window();
 	if (GdkPixbuf *shot = gdk_pixbuf_get_from_window(root, 0, 0, gdk_window_get_width(root), gdk_window_get_height(root))) {
 		gdk_pixbuf_save(shot, file.c_str(), "png", nullptr, nullptr);
+		int bright = 0;
+		const auto *pixels = gdk_pixbuf_read_pixels(shot);
+		for (size_t i = 0, n = gdk_pixbuf_get_byte_length(shot); i < n; ++i) bright += pixels[i] > 100;
+		if (bright < 1000) std::fprintf(stderr, "FAILED: the window on the screen is empty\n"), std::_Exit(1);
 		g_object_unref(shot);
 	}
 }

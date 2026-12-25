@@ -64,13 +64,15 @@ public:
 		gtk_container_add(GTK_CONTAINER(plug), view());
 		gtk_widget_destroy(window);
 		window = plug;
-		// Hosts give us a plain X11 window that doesn't speak XEmbed: a click has to bring the keyboard here itself
+		// Hosts give us a plain X11 window that doesn't speak XEmbed: showing ours and bringing the keyboard to it, which the
+		// protocol leaves to the host, is up to us
 		g_signal_connect(view(), "button-press-event", G_CALLBACK(+[](GtkWidget *, GdkEvent *, gpointer self) -> gboolean {
 			                 static_cast<LinuxEditor *>(self)->takeKeyboard();
 			                 return FALSE;
 		                 }),
 		                 this);
 		gtk_widget_show_all(plug);
+		map(true);
 		setSize(width, height);
 		return true;
 	}
@@ -81,7 +83,9 @@ public:
 		gtk_window_resize(GTK_WINDOW(window), int(w), int(h));
 		if (auto *inner = gtk_widget_get_window(window)) gdk_window_move_resize(inner, 0, 0, int(w), int(h));
 	}
-	void setVisible(bool visible) override { gtk_widget_set_visible(window, visible); }
+	void setVisible(bool visible) override {
+		if (GTK_IS_PLUG(window)) map(visible);
+	}
 
 	void pump() override {
 		// inside a GLib loop (the standalone app's, or a GTK host's) everything runs without our help
@@ -136,6 +140,11 @@ public:
 private:
 	GtkWidget *view() const { return static_cast<GtkWidget *>(web->getViewHandle()); }
 
+	void map(bool visible) {
+		auto *inner = gtk_widget_get_window(window);
+		(visible ? XMapWindow : XUnmapWindow)(GDK_WINDOW_XDISPLAY(inner), GDK_WINDOW_XID(inner));
+		XFlush(GDK_WINDOW_XDISPLAY(inner));
+	}
 	void takeKeyboard() {
 		if (!GTK_IS_PLUG(window)) return;
 		auto *display = GDK_WINDOW_XDISPLAY(gtk_widget_get_window(window));
