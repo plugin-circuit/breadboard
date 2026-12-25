@@ -1,0 +1,17 @@
+# Supply-chain settings for `bun install` (docs: https://bun.com/docs/runtime/bunfig#install).
+
+[install]
+# Only resolve versions published at least 7 days ago (seconds). Gives the registry time to pull compromised releases.
+minimumReleaseAge = 604800
+# Commit the text lockfile (bun.lock).
+saveTextLockfile = true
+# Dependency lifecycle scripts never run, except for packages listed in package.json "trustedDependencies"
+# (deliberately empty: nothing we use needs a postinstall). An empty list also disables Bun's built-in default list.
+
+# [install.security]
+# A security scanner checks every package before it is installed. We have no scanner account yet; enable once we do:
+# scanner = "@socketsecurity/bun-security-scanner"
+
+[test]
+# unit tests only; Playwright specs in e2e/ are named *.e2e.ts and run with `bun run e2e`
+root = "."

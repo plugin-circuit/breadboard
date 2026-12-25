@@ -1,0 +1,12 @@
+Breadboard compiles patches with Faust.
+
+  @grame/faustwasm 0.25.1 (index.js, libfaust-wasm.js, libfaust-wasm.wasm, libfaust-wasm.data)
+  Copyright (C) GRAME, Centre National de Creation Musicale
+  Licensed under the GNU Lesser General Public License, version 2.1: see COPYING.txt
+  Source: https://github.com/grame-cncm/faustwasm and https://github.com/grame-cncm/faust
+
+These files are unmodified. To use your own build of Faust, put files with the same names in
+  ~/Library/Application Support/Plugin Circuit/breadboard/faust/
+Breadboard loads each file from there first.
+
+libfaust-wasm.data holds the Faust libraries. Each library function has its own licence, stated in its source.

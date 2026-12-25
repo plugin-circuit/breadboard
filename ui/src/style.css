@@ -1,0 +1,197 @@
+/* The dark theme of the plugin repo's host-ui/tokens.css, only the values used here. */
+:root {
+  color-scheme: dark;
+  --f-body: "SF Pro Text", "Inter", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --p-violet-300: #c6b2ea;
+  --p-violet-400: #a98fd5;
+  --p-indigo-300: #b0bbed;
+  --p-indigo-400: #8e9ad8;
+  --p-rose-300: #e4abc0;
+  --p-teal-300: #85cdcc;
+  --c-bg: #0d0b10;
+  --c-bg-sunken: #08070a;
+  --c-surface: #17151b;
+  --c-raised: #232027;
+  --c-line: #252329;
+  --c-line-strong: #39363e;
+  --c-text: #f7f6fb;
+  --c-text-muted: #a6a3ab;
+  --c-text-faint: #6a676f;
+  --c-accent: #754eab;
+  --c-accent-soft: #231933;
+  --c-danger: #ed8c84;
+  --c-ok: #82cb92;
+  --c-focus: #a98fd5;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--c-bg);
+  color: var(--c-text);
+  font: 13px / 1.4 var(--f-body);
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: hidden;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 48px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--c-line);
+  flex: none;
+}
+h1 {
+  margin: 0;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+}
+#patch {
+  font-weight: 600;
+}
+#status {
+  flex: 1;
+  color: var(--c-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#status[data-kind="ok"] {
+  color: var(--c-ok);
+}
+#status[data-kind="error"] {
+  color: var(--c-danger);
+}
+label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--c-text-muted);
+}
+input {
+  accent-color: var(--c-accent);
+}
+button,
+select {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 8px;
+  background: var(--c-raised);
+  color: var(--c-text);
+  font: inherit;
+}
+#run {
+  border-color: var(--c-accent);
+  background: var(--c-accent);
+  font-weight: 600;
+}
+:focus-visible {
+  outline: 2px solid var(--c-focus);
+  outline-offset: 1px;
+}
+main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+#editor {
+  flex: 1;
+  min-width: 0;
+  background: var(--c-bg-sunken);
+}
+.cm-editor {
+  height: 100%;
+}
+aside {
+  display: flex;
+  width: 280px;
+  border-left: 1px solid var(--c-line);
+  background: var(--c-surface);
+}
+#controls {
+  flex: 1;
+  min-width: 0;
+  padding: 14px;
+  overflow-y: auto;
+}
+.control {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  margin-bottom: 14px;
+}
+.control output {
+  color: var(--c-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.control input {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin: 0;
+}
+.control small {
+  color: var(--c-text-faint);
+}
+.empty {
+  color: var(--c-text-faint);
+}
+#meter {
+  display: flex;
+  gap: 3px;
+  padding: 14px 12px 14px 0;
+}
+#meter i {
+  width: 5px;
+  border-radius: 3px;
+  background: linear-gradient(var(--c-danger), var(--c-ok) 25%);
+  clip-path: inset(var(--off, 100%) 0 0 0);
+}
+#error {
+  flex: none;
+  max-height: 120px;
+  margin: 0;
+  padding: 10px 16px;
+  border-top: 1px solid var(--c-line);
+  background: var(--c-surface);
+  color: var(--c-danger);
+  font: 12px / 1.5 var(--f-mono);
+  white-space: pre-wrap;
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#keys {
+  position: relative;
+  flex: none;
+  height: 76px;
+  border-top: 1px solid var(--c-line);
+  touch-action: none;
+}
+#keys button {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  padding: 0;
+  border: 1px solid var(--c-bg);
+  border-radius: 0 0 5px 5px;
+  background: #dbdadf;
+}
+#keys button.black {
+  z-index: 1;
+  height: 60%;
+  background: var(--c-bg);
+}
+#keys button.down {
+  background: var(--p-violet-400);
+}

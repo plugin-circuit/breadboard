@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Breadboard</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Breadboard</h1>
+      <select id="examples" aria-label="Load an example"></select>
+      <span id="patch"></span>
+      <span id="status" role="status"></span>
+      <label><input type="checkbox" id="auto" checked /> Run as I type</label>
+      <button type="button" id="run" title="Cmd+Enter">Run</button>
+    </header>
+    <main>
+      <section id="editor" aria-label="Faust code"></section>
+      <aside>
+        <div id="controls"></div>
+        <div id="meter" aria-hidden="true"><i></i><i></i></div>
+      </aside>
+    </main>
+    <pre id="error" hidden></pre>
+    <div id="keys" hidden></div>
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>

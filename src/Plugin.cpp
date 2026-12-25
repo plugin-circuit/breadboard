@@ -1,0 +1,685 @@
+#include "Plugin.h"
+
+#include <choc/memory/choc_Base64.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <utility>
+
+namespace breadboard {
+
+using namespace plugincircuit;
+
+namespace {
+
+const char *const synthFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
+const char *const fxFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
+
+constexpr clap_plugin_descriptor describe(const char *id, const char *name, const char *text, const char *const *features) {
+	return {CLAP_VERSION_INIT, id, name, "Plugin Circuit", "", "", "", BREADBOARD_VERSION, text, features};
+}
+
+constexpr float kCeiling = 2.0f; // +6 dBFS: feedback gone wrong while live coding stays bearable
+
+} // namespace
+
+const clap_plugin_descriptor Plugin::synthDescriptor =
+	describe("studio.plugincircuit.breadboard.synth", "Breadboard", "Write an instrument in Faust and play it", synthFeatures);
+const clap_plugin_descriptor Plugin::fxDescriptor =
+	describe("studio.plugincircuit.breadboard.fx", "Breadboard FX", "Write an effect in Faust and hear it", fxFeatures);
+
+// ---- lifetime ---------------------------------------------------------------------------------------------------
+
+Plugin::Plugin(const clap_host *host, bool instrument) : host_(host), instrument_(instrument) {
+	plugin_ = vtable();
+	plugin_.desc = instrument ? &synthDescriptor : &fxDescriptor;
+	plugin_.plugin_data = this;
+	slots_.fill(kNoControl);
+	uiEvents_.reset(1024);
+	uiNotes_.reset(256);
+	innerOut_ = {.ctx = this, .try_push = [](const clap_output_events *l, const clap_event_header *h) {
+		             static_cast<Plugin *>(l->ctx)->innerEvent(h);
+		             return true;
+	             }};
+}
+
+Plugin::~Plugin() {
+	editor_.reset();
+	if (loader_.joinable()) loader_.join();
+	delete pending_.exchange(nullptr);
+	delete retired_.exchange(nullptr);
+	delete playing_;
+}
+
+bool Plugin::init() {
+	hostParams_ = (const clap_host_params *)host_->get_extension(host_, CLAP_EXT_PARAMS);
+	hostState_ = (const clap_host_state *)host_->get_extension(host_, CLAP_EXT_STATE);
+	return true;
+}
+
+bool Plugin::activate(double sampleRate, uint32_t minFrames, uint32_t maxFrames) {
+	sampleRate_ = sampleRate;
+	minFrames_ = minFrames;
+	maxFrames_ = maxFrames;
+	if (playing_ && !playing_->inner->activate(sampleRate, minFrames, maxFrames)) {
+		error_ = "The patch couldn't start";
+		return false;
+	}
+	active_ = true;
+	return true;
+}
+
+void Plugin::deactivate() {
+	active_ = false;
+	swapNext_ = false;
+	delete retired_.exchange(nullptr);
+	if (auto *next = pending_.exchange(nullptr)) {
+		delete playing_;
+		playing_ = next;
+	}
+	if (playing_) playing_->inner->deactivate();
+}
+
+InnerHostCallbacks Plugin::callbacks() {
+	InnerHostCallbacks c;
+	c.isMainThread = [this] { return std::this_thread::get_id() == mainThread_; };
+	c.isAudioThread = [this] { return std::this_thread::get_id() != mainThread_; };
+	c.requestCallback = [this] { host_->request_callback(host_); };
+	c.requestProcess = [this] { host_->request_process(host_); };
+	return c;
+}
+
+// ---- loading ----------------------------------------------------------------------------------------------------
+
+void Plugin::startLoad(std::string source, std::string name, std::vector<uint8_t> module) {
+	auto job = std::make_unique<Job>();
+	job->source = std::move(source);
+	job->name = std::move(name);
+	job->module = std::move(module);
+	if (job_) {
+		nextJob_ = std::move(job);
+		return;
+	}
+	if (loader_.joinable()) loader_.join();
+	job_ = std::move(job);
+	loaderDone_ = false;
+	loader_ = std::thread([this, j = job_.get()] {
+		j->wclap = openModule(j->module, j->error);
+		loaderDone_.store(true, std::memory_order_release);
+		host_->request_callback(host_);
+	});
+}
+
+void Plugin::housekeeping() {
+	delete retired_.exchange(nullptr, std::memory_order_acquire);
+	if (latest_) latest_->inner->onMainThread();
+	if (!job_ || !loaderDone_.load(std::memory_order_acquire)) return;
+	loader_.join();
+	const auto job = std::move(job_);
+	if (nextJob_) {
+		auto next = std::move(nextJob_);
+		startLoad(std::move(next->source), std::move(next->name), std::move(next->module));
+		return;
+	}
+	error_ = job->error;
+	if (job->wclap)
+		if (auto patch = Patch::build(job->wclap, callbacks(), slots_, latest_, nullptr, error_)) {
+			patch->source = job->source;
+			patch->name = job->name;
+			patch->module = std::move(job->module);
+			publish(std::move(patch));
+			if (hostState_) hostState_->mark_dirty(host_);
+		}
+}
+
+void Plugin::publish(std::unique_ptr<Patch> patch) {
+	if (active_ && !patch->inner->activate(sampleRate_, minFrames_, maxFrames_)) {
+		error_ = "The patch couldn't start";
+		return;
+	}
+	patch->generation = ++generation_;
+	for (uint32_t s = 0; s < kNumSlots; ++s)
+		if (const int i = patch->slots[s]; i >= 0) slotValues_[s] = patch->controls[size_t(i)].toNormalized(patch->values[size_t(i)]);
+	tail_ = patch->tail;
+	latest_ = patch.get();
+	if (active_) {
+		delete pending_.exchange(patch.release(), std::memory_order_acq_rel); // one the audio thread never saw
+		host_->request_process(host_);
+	} else {
+		delete playing_;
+		playing_ = patch.release();
+	}
+	if (hostParams_) hostParams_->rescan(host_, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+}
+
+// ---- state ------------------------------------------------------------------------------------------------------
+
+bool Plugin::save(const clap_ostream *stream) {
+	SavedState s;
+	s.draft = draft_;
+	s.slots = slots_;
+	for (uint32_t i = 0; i < kNumSlots; ++i) s.values[i] = slotValues_[i];
+	if (latest_) {
+		s.source = latest_->source;
+		s.name = latest_->name;
+		s.module = latest_->module;
+		if (!latest_->inner->saveState(s.inner)) return false;
+	}
+	return writeState(s, stream);
+}
+
+bool Plugin::load(const clap_istream *stream) {
+	auto s = readState(stream);
+	if (!s) return false;
+	std::unique_ptr<Patch> patch;
+	SlotMap slots = s->slots;
+	if (!s->module.empty()) {
+		// opened here, not on the loader: an offline render may start right after this returns
+		std::string error;
+		auto wclap = openModule(s->module, error);
+		if (wclap) patch = Patch::build(wclap, callbacks(), slots, nullptr, &s->inner, error);
+		if (!patch) {
+			error_ = error;
+			return false;
+		}
+	}
+	// a load still running belongs to the state before this one
+	if (job_) {
+		loader_.join();
+		job_.reset();
+		nextJob_.reset();
+	}
+	draft_ = s->draft;
+	slots_ = slots;
+	error_.clear();
+	++revision_;
+	for (uint32_t i = 0; i < kNumSlots; ++i) slotValues_[i] = s->values[i];
+	if (patch) {
+		patch->source = s->source;
+		patch->name = s->name;
+		patch->module = std::move(s->module);
+		publish(std::move(patch));
+	} else if (hostParams_) {
+		hostParams_->rescan(host_, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+	}
+	return true;
+}
+
+// ---- parameters -------------------------------------------------------------------------------------------------
+
+bool Plugin::paramInfo(uint32_t index, clap_param_info *info) const {
+	if (index >= kNumSlots) return false;
+	*info = {};
+	info->id = index;
+	info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+	info->max_value = 1;
+	const int i = latest_ ? latest_->slots[index] : -1;
+	if (i >= 0) {
+		std::snprintf(info->name, sizeof(info->name), "%s", latest_->controls[size_t(i)].name.c_str());
+		std::snprintf(info->module, sizeof(info->module), "%s", latest_->controls[size_t(i)].group.c_str());
+	} else {
+		std::snprintf(info->name, sizeof(info->name), "Control %u", index + 1);
+	}
+	return true;
+}
+
+double Plugin::paramValue(uint32_t slot) const { return slotValues_[slot].load(std::memory_order_relaxed); }
+
+bool Plugin::paramText(uint32_t slot, double value, char *out, uint32_t size) const {
+	const int i = latest_ ? latest_->slots[slot] : -1;
+	if (i < 0) {
+		std::snprintf(out, size, "%.3f", value);
+	} else {
+		const auto &c = latest_->controls[size_t(i)];
+		std::snprintf(out, size, "%s", latest_->inner->paramText(c.id, c.toInner(value)).c_str());
+	}
+	return true;
+}
+
+bool Plugin::paramFromText(uint32_t slot, const char *text, double *value) const {
+	char *end = nullptr;
+	const double v = std::strtod(text, &end);
+	if (end == text || !std::isfinite(v)) return false;
+	const int i = latest_ ? latest_->slots[slot] : -1;
+	*value = i < 0 ? std::clamp(v, 0.0, 1.0) : latest_->controls[size_t(i)].toNormalized(v);
+	return true;
+}
+
+// ---- the page ---------------------------------------------------------------------------------------------------
+
+void Plugin::push(uint8_t kind, uint64_t generation, uint32_t index, double value) {
+	const UiEvent e{UiEvent::Kind(kind), generation, index, value};
+	if (kind >= UiEvent::NoteOn) {
+		uiNotes_.push(e);
+		host_->request_process(host_);
+	} else {
+		uiEvents_.push(e);
+		if (hostParams_) hostParams_->request_flush(host_);
+	}
+}
+
+void Plugin::releaseNotes() {
+	for (uint32_t key = 0; key < 128; ++key)
+		if (std::exchange(uiHeld_[key], false)) push(UiEvent::NoteOff, 0, key, 0);
+}
+
+choc::value::Value Plugin::request(const std::string &command, const choc::value::ValueView &args) {
+	auto text = [&](const char *name) { return args[name].getWithDefault<std::string>(""); };
+	auto number = [&](const char *name) { return args[name].getWithDefault<double>(0); };
+
+	if (command == "poll") return poll(args);
+	if (command == "hello") {
+		return choc::value::createObject({}, "instrument", instrument_, "source", draft_, "compiled",
+		                                 latest_ ? latest_->source : std::string(), "revision", int64_t(revision_), "version",
+		                                 std::string(BREADBOARD_VERSION));
+	}
+	if (command == "draft") {
+		draft_ = text("source");
+		if (hostState_) hostState_->mark_dirty(host_);
+	} else if (command == "load") {
+		std::vector<uint8_t> module;
+		if (choc::base64::decodeToContainer(module, text("module")) && !module.empty()) {
+			draft_ = text("source");
+			startLoad(draft_, text("name"), std::move(module));
+		} else {
+			error_ = "The compiled patch didn't arrive whole";
+		}
+	} else if (command == "edit") {
+		const auto phase = text("phase");
+		push(phase == "begin" ? UiEvent::Begin : phase == "end" ? UiEvent::End : UiEvent::Update, uint64_t(number("generation")),
+		     uint32_t(number("index")), number("value"));
+	} else if (command == "note") {
+		const auto key = uint32_t(number("key"));
+		const bool on = args["on"].getWithDefault<bool>(false);
+		if (key < 128) {
+			uiHeld_[key] = on;
+			push(on ? UiEvent::NoteOn : UiEvent::NoteOff, 0, key, number("velocity"));
+		}
+	}
+	return {};
+}
+
+choc::value::Value Plugin::poll(const choc::value::ValueView &args) {
+	housekeeping();
+	auto out = choc::value::createObject({});
+	const auto count = latest_ ? uint32_t(latest_->controls.size()) : 0;
+	auto value = [&](uint32_t i) { return latest_->values[i].load(std::memory_order_relaxed); };
+	out.addMember("generation", int64_t(generation_));
+	out.addMember("revision", int64_t(revision_));
+	out.addMember("loading", job_ != nullptr);
+	out.addMember("error", error_);
+	out.addMember("name", latest_ ? latest_->name : std::string());
+	out.addMember("peak", choc::value::createArray(2, [&](uint32_t c) { return double(peak_[c].exchange(0, std::memory_order_relaxed)); }));
+	out.addMember("values", choc::value::createArray(count, value));
+	out.addMember("texts", choc::value::createArray(count, [&](uint32_t i) { return latest_->inner->paramText(latest_->controls[i].id, value(i)); }));
+	if (uint64_t(args["revision"].getWithDefault<int64_t>(0)) != revision_) out.addMember("source", draft_);
+	if (uint64_t(args["generation"].getWithDefault<int64_t>(0)) != generation_)
+		out.addMember("controls", choc::value::createArray(count, [&](uint32_t i) {
+			              const auto &c = latest_->controls[i];
+			              return choc::value::createObject({}, "id", int64_t(c.id), "name", c.name, "group", c.group, "min", c.min, "max",
+			                                               c.max, "def", c.def, "stepped", c.stepped, "slot", int32_t(c.slot));
+		              }));
+	return out;
+}
+
+// ---- audio thread -----------------------------------------------------------------------------------------------
+
+Plugin::EventList::EventList() : storage((256 * 1024) / sizeof(std::max_align_t)) {
+	offsets.reserve(4096);
+	list = {.ctx = this,
+	        .size = [](const clap_input_events *l) { return uint32_t(static_cast<EventList *>(l->ctx)->offsets.size()); },
+	        .get = [](const clap_input_events *l, uint32_t i) -> const clap_event_header * {
+		        auto *self = static_cast<EventList *>(l->ctx);
+		        return i < self->offsets.size() ? reinterpret_cast<const clap_event_header *>(&self->storage[self->offsets[i]]) : nullptr;
+	        }};
+}
+
+void Plugin::EventList::add(const clap_event_header *e) {
+	const size_t units = (e->size + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t);
+	if (used + units > storage.size() || offsets.size() == offsets.capacity()) return;
+	std::memcpy(&storage[used], e, e->size);
+	offsets.push_back(uint32_t(used));
+	used += units;
+}
+
+bool Plugin::startProcessing() {
+	fadeIn_ = true;
+	if (playing_) playing_->inner->startProcessing();
+	return true;
+}
+
+void Plugin::stopProcessing() {
+	if (playing_) playing_->inner->stopProcessing();
+	for (auto &channel : held_) channel.fill(0);
+}
+
+void Plugin::reset() {
+	for (auto &channel : held_) channel.fill(0);
+	if (playing_) playing_->inner->plugin()->reset(playing_->inner->plugin());
+}
+
+void Plugin::takePending() {
+	auto *next = pending_.exchange(nullptr, std::memory_order_acquire);
+	if (!next) return;
+	if (playing_) {
+		playing_->inner->stopProcessing();
+		retired_.store(playing_, std::memory_order_release); // empty: checked by process()
+		host_->request_callback(host_);
+	}
+	playing_ = next;
+	playing_->inner->startProcessing();
+	fadeIn_ = true;
+	// keys still down play on in the new patch
+	for (int channel = 0; channel < 16; ++channel)
+		for (int key = 0; key < 128; ++key)
+			if (const float velocity = held_[size_t(channel)][size_t(key)]; velocity > 0) {
+				clap_event_note n{};
+				n.header = {sizeof(n), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0};
+				n.note_id = -1;
+				n.channel = int16_t(channel);
+				n.key = int16_t(key);
+				n.velocity = velocity;
+				events_.add(&n.header);
+			}
+}
+
+void Plugin::trackNotes(const clap_event_header *h) {
+	if (h->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
+	auto set = [&](int channel, int key, float velocity) {
+		for (int c = channel < 0 ? 0 : channel; c <= (channel < 0 ? 15 : channel) && c < 16; ++c)
+			for (int k = key < 0 ? 0 : key; k <= (key < 0 ? 127 : key) && k < 128; ++k) held_[size_t(c)][size_t(k)] = velocity;
+	};
+	if (h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF || h->type == CLAP_EVENT_NOTE_CHOKE) {
+		auto *n = reinterpret_cast<const clap_event_note *>(h);
+		set(n->channel, n->key, h->type == CLAP_EVENT_NOTE_ON ? std::max(float(n->velocity), 1.0f / 127) : 0);
+	} else if (h->type == CLAP_EVENT_MIDI) {
+		auto *m = reinterpret_cast<const clap_event_midi *>(h);
+		const int status = m->data[0] & 0xf0, channel = m->data[0] & 0x0f;
+		if (status == 0x90) set(channel, m->data[1] & 0x7f, float(m->data[2] & 0x7f) / 127);
+		if (status == 0x80) set(channel, m->data[1] & 0x7f, 0);
+		if (status == 0xb0 && (m->data[1] == 120 || m->data[1] == 123)) set(channel, -1, 0);
+	}
+}
+
+void Plugin::toHost(uint16_t type, uint32_t slot, double value, uint32_t time) {
+	if (!out_) return;
+	if (type == CLAP_EVENT_PARAM_VALUE) {
+		clap_event_param_value e{};
+		e.header = {sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, type, 0};
+		e.param_id = slot;
+		e.note_id = e.port_index = e.channel = e.key = -1;
+		e.value = value;
+		out_->try_push(out_, &e.header);
+	} else {
+		clap_event_param_gesture e{};
+		e.header = {sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, type, 0};
+		e.param_id = slot;
+		out_->try_push(out_, &e.header);
+	}
+}
+
+// The patch changed one of its own controls (MIDI learn in the code), or a voice ended.
+void Plugin::innerEvent(const clap_event_header *h) {
+	if (!out_ || h->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
+	if (h->type == CLAP_EVENT_NOTE_END) {
+		out_->try_push(out_, h);
+	} else if (h->type == CLAP_EVENT_PARAM_VALUE && playing_) {
+		auto *e = reinterpret_cast<const clap_event_param_value *>(h);
+		const int i = playing_->find(e->param_id);
+		if (i < 0) return;
+		const auto &c = playing_->controls[size_t(i)];
+		playing_->values[size_t(i)].store(e->value, std::memory_order_relaxed);
+		if (c.slot < 0) return;
+		slotValues_[size_t(c.slot)].store(c.toNormalized(e->value), std::memory_order_relaxed);
+		toHost(CLAP_EVENT_PARAM_VALUE, uint32_t(c.slot), c.toNormalized(e->value), h->time);
+	}
+}
+
+// The block's events for the patch: the page's, then the DAW's with its parameters turned into the patch's.
+void Plugin::collect(const clap_input_events *in, const clap_output_events *out, bool notes) {
+	out_ = out;
+	auto setControl = [&](int index, double value, const clap_event_param_value &like) {
+		auto e = like;
+		e.param_id = playing_->controls[size_t(index)].id;
+		e.cookie = nullptr;
+		e.value = value;
+		playing_->values[size_t(index)].store(value, std::memory_order_relaxed);
+		events_.add(&e.header);
+	};
+
+	for (UiEvent u; uiEvents_.pop(u);) {
+		if (!playing_ || u.generation != playing_->generation || u.index >= playing_->controls.size()) continue;
+		const auto &c = playing_->controls[u.index];
+		if (c.slot >= 0 && u.kind == UiEvent::Begin) toHost(CLAP_EVENT_PARAM_GESTURE_BEGIN, uint32_t(c.slot), 0, 0);
+		clap_event_param_value e{};
+		e.header = {sizeof(e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+		e.note_id = e.port_index = e.channel = e.key = -1;
+		const double value = std::clamp(c.stepped ? std::round(u.value) : u.value, c.min, c.max);
+		setControl(int(u.index), value, e);
+		if (c.slot < 0) continue;
+		slotValues_[size_t(c.slot)].store(c.toNormalized(value), std::memory_order_relaxed);
+		toHost(CLAP_EVENT_PARAM_VALUE, uint32_t(c.slot), c.toNormalized(value), 0);
+		if (u.kind == UiEvent::End) toHost(CLAP_EVENT_PARAM_GESTURE_END, uint32_t(c.slot), 0, 0);
+	}
+	if (notes)
+		for (UiEvent u; uiNotes_.pop(u);) {
+			clap_event_note n{};
+			const bool on = u.kind == UiEvent::NoteOn;
+			n.header = {sizeof(n), 0, CLAP_CORE_EVENT_SPACE_ID, uint16_t(on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), 0};
+			n.note_id = -1;
+			n.key = int16_t(u.index);
+			n.velocity = u.value;
+			trackNotes(&n.header);
+			events_.add(&n.header);
+		}
+
+	for (uint32_t i = 0, n = in ? in->size(in) : 0; i < n; ++i) {
+		const auto *h = in->get(in, i);
+		if (!h) continue;
+		const bool core = h->space_id == CLAP_CORE_EVENT_SPACE_ID;
+		if (core && h->type == CLAP_EVENT_PARAM_VALUE) {
+			auto *e = reinterpret_cast<const clap_event_param_value *>(h);
+			if (e->param_id >= kNumSlots) continue;
+			slotValues_[e->param_id].store(std::clamp(e->value, 0.0, 1.0), std::memory_order_relaxed);
+			if (const int index = playing_ ? playing_->slots[e->param_id] : -1; index >= 0)
+				setControl(index, playing_->controls[size_t(index)].toInner(e->value), *e);
+		} else if (core && (h->type == CLAP_EVENT_PARAM_MOD || h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN ||
+		                    h->type == CLAP_EVENT_PARAM_GESTURE_END)) {
+			continue; // our parameters aren't modulatable
+		} else {
+			if (notes) trackNotes(h);
+			events_.add(h);
+		}
+	}
+}
+
+void Plugin::flush(const clap_input_events *in, const clap_output_events *out) {
+	events_.clear();
+	collect(in, out, false);
+	if (playing_) playing_->inner->paramsFlush(&events_.list, &innerOut_);
+	out_ = nullptr;
+}
+
+clap_process_status Plugin::process(const clap_process *p) {
+	const uint32_t frames = p->frames_count;
+	if (p->audio_outputs_count == 0) return CLAP_PROCESS_CONTINUE;
+	const auto &out = p->audio_outputs[0];
+	const bool hasInput = !instrument_ && p->audio_inputs_count > 0;
+	const float *const *in = hasInput ? p->audio_inputs[0].data32 : nullptr;
+	const uint32_t inChannels = hasInput ? p->audio_inputs[0].channel_count : 0;
+
+	// a waiting patch: this block fades the old one out, the next starts the new one
+	events_.clear();
+	bool fadeOut = false;
+	if (pending_.load(std::memory_order_relaxed) && !retired_.load(std::memory_order_acquire)) {
+		if (playing_ && !swapNext_) {
+			fadeOut = swapNext_ = true;
+		} else {
+			swapNext_ = false;
+			takePending();
+		}
+	}
+	collect(p->in_events, p->out_events, true);
+
+	if (playing_) {
+		playing_->inner->process(in, inChannels, out.data32, out.channel_count, frames, p->steady_time, p->transport, &events_.list, &innerOut_);
+	} else {
+		for (uint32_t c = 0; c < out.channel_count; ++c) {
+			if (c < inChannels) {
+				if (in[c] != out.data32[c]) std::memcpy(out.data32[c], in[c], sizeof(float) * frames);
+			} else {
+				std::memset(out.data32[c], 0, sizeof(float) * frames);
+			}
+		}
+	}
+	out_ = nullptr;
+
+	const float step = frames ? 1.0f / float(frames) : 0;
+	for (uint32_t c = 0; c < out.channel_count; ++c) {
+		float *x = out.data32[c], peak = 0;
+		for (uint32_t i = 0; i < frames; ++i) {
+			float y = std::isfinite(x[i]) ? std::clamp(x[i], -kCeiling, kCeiling) : 0.0f;
+			if (fadeOut) y *= 1 - float(i + 1) * step;
+			else if (fadeIn_) y *= float(i + 1) * step;
+			x[i] = y;
+			peak = std::max(peak, std::abs(y));
+		}
+		if (c < 2 && peak > peak_[c].load(std::memory_order_relaxed)) peak_[c].store(peak, std::memory_order_relaxed);
+	}
+	if (!fadeOut) fadeIn_ = false;
+	return CLAP_PROCESS_CONTINUE;
+}
+
+// ---- CLAP -------------------------------------------------------------------------------------------------------
+
+struct Plugin::Glue {
+	static Plugin &of(const clap_plugin *p) { return *static_cast<Plugin *>(p->plugin_data); }
+
+	static constexpr clap_plugin_audio_ports audioPorts = {
+		.count = [](const clap_plugin *p, bool isInput) -> uint32_t { return isInput && of(p).instrument_ ? 0 : 1; },
+		.get = [](const clap_plugin *p, uint32_t index, bool isInput, clap_audio_port_info *info) {
+			if (index != 0 || (isInput && of(p).instrument_)) return false;
+			*info = {};
+			info->id = isInput ? 1 : 0;
+			std::snprintf(info->name, sizeof(info->name), "%s", isInput ? "Input" : "Output");
+			info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+			info->channel_count = 2;
+			info->port_type = CLAP_PORT_STEREO;
+			info->in_place_pair = of(p).instrument_ ? CLAP_INVALID_ID : isInput ? 0 : 1;
+			return true;
+		},
+	};
+	static constexpr clap_plugin_note_ports notePorts = {
+		.count = [](const clap_plugin *p, bool isInput) -> uint32_t { return isInput && of(p).instrument_ ? 1 : 0; },
+		.get = [](const clap_plugin *p, uint32_t index, bool isInput, clap_note_port_info *info) {
+			if (index != 0 || !isInput || !of(p).instrument_) return false;
+			*info = {};
+			info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+			info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+			std::snprintf(info->name, sizeof(info->name), "Notes");
+			return true;
+		},
+	};
+	static constexpr clap_plugin_params params = {
+		.count = [](const clap_plugin *) -> uint32_t { return kNumSlots; },
+		.get_info = [](const clap_plugin *p, uint32_t index, clap_param_info *info) { return of(p).paramInfo(index, info); },
+		.get_value = [](const clap_plugin *p, clap_id id, double *value) {
+			if (id >= kNumSlots) return false;
+			*value = of(p).paramValue(id);
+			return true;
+		},
+		.value_to_text = [](const clap_plugin *p, clap_id id, double value, char *out, uint32_t size) {
+			return id < kNumSlots && of(p).paramText(id, value, out, size);
+		},
+		.text_to_value = [](const clap_plugin *p, clap_id id, const char *text, double *value) {
+			return id < kNumSlots && of(p).paramFromText(id, text, value);
+		},
+		.flush = [](const clap_plugin *p, const clap_input_events *in, const clap_output_events *out) { of(p).flush(in, out); },
+	};
+	static constexpr clap_plugin_state state = {
+		.save = [](const clap_plugin *p, const clap_ostream *s) { return of(p).save(s); },
+		.load = [](const clap_plugin *p, const clap_istream *s) { return of(p).load(s); },
+	};
+	static constexpr clap_plugin_tail tail = {
+		.get = [](const clap_plugin *p) -> uint32_t { return of(p).tail_.load(std::memory_order_relaxed); },
+	};
+	static constexpr clap_plugin_gui gui = {
+		.is_api_supported = [](const clap_plugin *, const char *api, bool floating) { return !floating && !std::strcmp(api, CLAP_WINDOW_API_COCOA); },
+		.get_preferred_api = [](const clap_plugin *, const char **api, bool *floating) {
+			*api = CLAP_WINDOW_API_COCOA;
+			*floating = false;
+			return true;
+		},
+		.create = [](const clap_plugin *p, const char *api, bool floating) {
+			if (floating || std::strcmp(api, CLAP_WINDOW_API_COCOA) != 0) return false;
+			of(p).editor_ = Editor::create(of(p));
+			return of(p).editor_ != nullptr;
+		},
+		.destroy = [](const clap_plugin *p) { of(p).editor_.reset(); },
+		.set_scale = [](const clap_plugin *, double) { return false; },
+		.get_size = [](const clap_plugin *p, uint32_t *w, uint32_t *h) {
+			if (!of(p).editor_) return false;
+			*w = of(p).editor_->width;
+			*h = of(p).editor_->height;
+			return true;
+		},
+		.can_resize = [](const clap_plugin *) { return true; },
+		.get_resize_hints = [](const clap_plugin *, clap_gui_resize_hints *hints) {
+			*hints = {.can_resize_horizontally = true, .can_resize_vertically = true};
+			return true;
+		},
+		.adjust_size = [](const clap_plugin *, uint32_t *w, uint32_t *h) {
+			*w = std::max(*w, Editor::kMinWidth);
+			*h = std::max(*h, Editor::kMinHeight);
+			return true;
+		},
+		.set_size = [](const clap_plugin *p, uint32_t w, uint32_t h) {
+			if (!of(p).editor_) return false;
+			of(p).editor_->setSize(w, h);
+			return true;
+		},
+		.set_parent = [](const clap_plugin *p, const clap_window *window) { return of(p).editor_ && of(p).editor_->setParent(window); },
+		.set_transient = [](const clap_plugin *, const clap_window *) { return false; },
+		.suggest_title = [](const clap_plugin *, const char *) {},
+		.show = [](const clap_plugin *p) {
+			if (of(p).editor_) of(p).editor_->setVisible(true);
+			return of(p).editor_ != nullptr;
+		},
+		.hide = [](const clap_plugin *p) {
+			if (of(p).editor_) of(p).editor_->setVisible(false);
+			return of(p).editor_ != nullptr;
+		},
+	};
+
+	static const void *extension(const clap_plugin *, const char *id) {
+		if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &audioPorts;
+		if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &notePorts;
+		if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &params;
+		if (!std::strcmp(id, CLAP_EXT_STATE)) return &state;
+		if (!std::strcmp(id, CLAP_EXT_TAIL)) return &tail;
+		if (!std::strcmp(id, CLAP_EXT_GUI)) return &gui;
+		return nullptr;
+	}
+
+	static constexpr clap_plugin vtable = {
+		.desc = nullptr,
+		.plugin_data = nullptr,
+		.init = [](const clap_plugin *p) { return of(p).init(); },
+		.destroy = [](const clap_plugin *p) { delete &of(p); },
+		.activate = [](const clap_plugin *p, double rate, uint32_t min, uint32_t max) { return of(p).activate(rate, min, max); },
+		.deactivate = [](const clap_plugin *p) { of(p).deactivate(); },
+		.start_processing = [](const clap_plugin *p) { return of(p).startProcessing(); },
+		.stop_processing = [](const clap_plugin *p) { of(p).stopProcessing(); },
+		.reset = [](const clap_plugin *p) { of(p).reset(); },
+		.process = [](const clap_plugin *p, const clap_process *process) { return of(p).process(process); },
+		.get_extension = extension,
+		.on_main_thread = [](const clap_plugin *p) { of(p).housekeeping(); },
+	};
+};
+
+const clap_plugin &Plugin::vtable() { return Glue::vtable; }
+
+} // namespace breadboard

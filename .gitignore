@@ -1,0 +1,8 @@
+/build/
+/build-*/
+node_modules/
+/ui/dist/
+.cache/
+.DS_Store
+.idea/
+.vscode/
