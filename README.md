@@ -54,6 +54,21 @@ Circuit (`POST /v1/uploads`, see the website repo's `docs/API.md`).
 - **State:** the DAW project holds the code and the compiled patch, so it plays without opening the editor.
 - **Output:** limited to +6 dBFS, NaN and infinity become silence.
 
+## Interface
+
+Next to the code the patch shows its interface (`ui/src/interface.ts`):
+
+- **Generic:** a slider per control, and if you like a live waveform or spectrum of the output.
+- **Custom:** an HTML page that a connected agent wrote. It reads and turns the controls, plays notes, and gets levels,
+  waveform and spectrum about 30 times a second through a global `plugin` (`ui/src/custom/api.ts`).
+
+Both are saved with the DAW project. "Publish" takes the custom page along while Custom is chosen; levels, waveform and
+spectrum don't reach it in the published plugin yet.
+
+A project can bring a page somebody else wrote, so it runs isolated: a sandboxed frame without network access, which can't
+reach the rest of the window. The native side answers only requests with a secret that the frame can't read
+(`src/Editor_mac.mm`).
+
 ## Agents (MCP)
 
 Any AI agent on the same Mac that speaks [MCP](https://modelcontextprotocol.io) over stdio can work on the patch in an
@@ -69,6 +84,9 @@ tools, `breadboard-mcp call <tool> [name=value]...` runs one.
 | `get_code`, `set_code` | read the program; replace, compile and play it, or get the compiler's error |
 | `set_control` | turn a control |
 | `listen` | play notes and measure the output: level, clipping, strongest frequencies, the notes a MIDI effect sent |
+| `ui_guide` | how to write a custom interface |
+| `get_ui`, `set_ui` | read the custom interface; replace and show it, with the errors it reported |
+| `screenshot` | a picture of the interface or the whole window |
 | `faust_docs` | search the Faust libraries' documentation |
 
 - `set_code` needs the version `get_code` returned, so an agent can't overwrite what the user typed since. Cmd+Z undoes

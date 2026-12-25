@@ -36,6 +36,7 @@ type Page = {
   source: () => string
   setSource: (text: string) => void
   licences: () => string[]
+  hasPage: () => boolean
   bundle: (source: string, id: string) => Promise<Bundle>
   hash: (text: string) => string
 }
@@ -69,6 +70,7 @@ export function setUpPublishing(hello: Hello, page: Page): (published: Published
     find("#publish-licences").hidden = !licences.length
     find("#publish-licences").textContent =
       `Check these licences first, they may set terms for your plugin: ${licences.join(", ")}`
+    find("#publish-page").hidden = !page.hasPage()
     field("rights").checked = false
     link.hidden = true
     say("")

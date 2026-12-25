@@ -3,6 +3,7 @@
 // with an `initialize` handshake.
 #include "AgentSocket.h"
 
+#include <choc/memory/choc_Base64.h>
 #include <choc/text/choc_JSON.h>
 
 #include <algorithm>
@@ -38,7 +39,64 @@ const char *const kInstructions =
 	"the program also uses a checkbox labelled [midi:clock]), and play notes with "
 	"bargraphs labelled [midi:keyon N] whose value is the velocity, 0 to end the note; mark both [hidden:1]. In the app the notes "
 	"play a test sound, and audio effects hear that sound when notes are played. Each window says in `accepts` which kinds "
-	"(synth, effect, midi) it can run.";
+	"(synth, effect, midi) it can run. The patch may get an interface of its own: read ui_guide, then use get_ui, set_ui and screenshot.";
+
+// How a custom interface is written (ui/src/custom/api.ts)
+const char *const kUiGuide = R"guide(# A custom interface for a Breadboard patch
+
+One HTML document with everything in it: style, script, pictures as data: URLs. It runs in an isolated frame and can't load anything from outside (no CDN, no web fonts, no fetch). It goes along when the user publishes the patch as a plugin. Write plain HTML, CSS and JavaScript; Canvas and WebGL work.
+
+Before your script runs there is a global `plugin`:
+
+- plugin.params: the patch's controls, [{id, name, group, min, max, default, stepped}]. Refer to one by its name or id.
+- plugin.value(name): its value now.
+- plugin.begin(name), plugin.set(name, value), plugin.end(name): call begin when the user grabs a control, set while it moves, end when they let go, so the DAW records automation. set alone is a click.
+- plugin.note(key, velocity 0..1), plugin.release(key): play the patch, for keys on the page. Release every note, also on pointercancel. An audio effect in a DAW ignores them.
+- plugin.onState(state => { ... }): about 30 times a second. Draw from here.
+  - state.values[id]: every control's value, also when the DAW or somebody else moves it. Show these, don't keep your own.
+  - state.playing, state.tempo: the song.
+  - state.levels: [left, right] peaks, 1 is full scale.
+  - state.wave: Float32Array of the newest 2048 samples, mono.
+  - state.spectrum: Float32Array of 1024 levels in dB, evenly spaced from 0 Hz to state.sampleRate / 2.
+  - levels, wave and spectrum are null where the sound isn't available: so far that is every published plugin. Hide what shows them then.
+
+Rules of thumb:
+- <meta name="plugin-size" content="640x400"> sets the published plugin's window. In Breadboard the page gets whatever space there is, from about 320 pixels wide: lay it out to fit both, without scrolling if you can.
+- Dark background, readable text, controls at least 32 pixels. Use pointer events with setPointerCapture. Show each value with its unit, and let a double click restore the default.
+- When the code changes, the page is loaded again with the new controls. Read plugin.params instead of assuming ranges.
+- After set_ui read `errors`, then take a screenshot and look at it.
+
+A small one:
+
+<!doctype html>
+<meta name="plugin-size" content="420x220">
+<style>body { margin: 0; padding: 16px; background: #0d0b10; color: #f7f6fb; font: 13px system-ui } label { display: block; margin: 12px 0 } input { width: 100% } canvas { width: 100%; height: 80px }</style>
+<canvas id="scope"></canvas>
+<div id="controls"></div>
+<script>
+for (const p of plugin.params) {
+  const label = document.createElement("label")
+  const slider = Object.assign(document.createElement("input"), { type: "range", min: p.min, max: p.max, step: p.stepped ? 1 : "any" })
+  label.append(p.name, slider)
+  document.getElementById("controls").append(label)
+  slider.onpointerdown = () => plugin.begin(p.id)
+  slider.oninput = () => plugin.set(p.id, slider.valueAsNumber)
+  slider.onpointerup = slider.onpointercancel = () => plugin.end(p.id)
+  plugin.onState((state) => { slider.value = state.values[p.id] })
+}
+const canvas = document.getElementById("scope"), pen = canvas.getContext("2d")
+plugin.onState(({ wave }) => {
+  canvas.hidden = !wave
+  if (!wave) return
+  canvas.width = canvas.clientWidth
+  canvas.height = canvas.clientHeight
+  pen.strokeStyle = "#a98fd5"
+  pen.beginPath()
+  wave.forEach((y, i) => pen.lineTo((i / wave.length) * canvas.width, (0.5 - y / 2) * canvas.height))
+  pen.stroke()
+})
+</script>
+)guide";
 
 // The tools, as tools/list returns them
 const char *const kTools = R"json([
@@ -54,6 +112,14 @@ const char *const kTools = R"json([
  "inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The control's name, from get_code"},"value":{"type":"number","description":"In the control's own range"},"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"required":["name","value"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
 {"name":"listen","title":"Measure the sound","description":"Records the plugin's live output and measures it: peak and RMS level, clipping, DC offset, spectral centroid and the strongest frequencies. Pass MIDI notes to play meanwhile (the user hears them): a synth plays them, a MIDI effect turns them into the notes listed in notesSent, and in the app an audio effect hears them as a test sound. In a DAW an audio effect is measured on whatever the host plays into it.",
  "inputSchema":{"type":"object","properties":{"seconds":{"type":"number","minimum":0.2,"maximum":10,"default":1},"notes":{"type":"array","items":{"type":"integer","minimum":0,"maximum":127},"maxItems":16,"description":"MIDI note numbers, 60 is middle C (261.6 Hz)"},"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
+{"name":"ui_guide","title":"How to write an interface","description":"Explains how to write a custom interface for the patch, with knobs, keys and visualisers of your own. Read it before the first set_ui.",
+ "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"get_ui","title":"Read the custom interface","description":"Returns the patch's custom interface as HTML, its version (needed by set_ui), and the errors it reported. Empty if there is none: the user then sees generic sliders.",
+ "inputSchema":{"type":"object","properties":{"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"set_ui","title":"Replace the custom interface","description":"Replaces the patch's custom interface with an HTML page and shows it. Returns the errors it reported right away. Only do this when the user wants an interface; the generic sliders always stay available to them.",
+ "inputSchema":{"type":"object","properties":{"html":{"type":"string","description":"The complete page, see ui_guide"},"version":{"type":"string","description":"The version returned by get_ui or the last set_ui"},"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"required":["html","version"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}},
+{"name":"screenshot","title":"Look at the interface","description":"Takes a picture of the patch's interface as the user sees it, or of the whole Breadboard window.",
+ "inputSchema":{"type":"object","properties":{"area":{"type":"string","enum":["interface","window"],"default":"interface","description":"interface or window"},"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
 {"name":"faust_docs","title":"Search the Faust libraries","description":"Searches the documentation of the Faust standard libraries Breadboard compiles with. Use a function name (moog_vcf, os.sawtooth) or words (stereo reverb).",
  "inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}
 ])json";
@@ -62,6 +128,12 @@ struct Failure {
 	int code;
 	std::string message;
 	Value data;
+};
+struct Block { // of a tool's answer
+	std::string text; // or a PNG in base64
+	bool png = false;
+	Block(const char *t) : text(t) {}
+	Block(std::string t, bool isPng = false) : text(std::move(t)), png(isPng) {}
 };
 struct ToolError {
 	std::string message;
@@ -201,7 +273,7 @@ std::string faustDocs(const std::string &query) {
 
 // ---- tools ------------------------------------------------------------------------------------------------------
 
-std::vector<std::string> callTool(const std::string &name, const ValueView &arguments) {
+std::vector<Block> callTool(const std::string &name, const ValueView &arguments) {
 	auto answered = [](const Value &answer) {
 		if (const auto error = textOf(answer, "error"); !error.empty()) {
 			const auto version = textOf(answer, "version");
@@ -233,6 +305,23 @@ std::vector<std::string> callTool(const std::string &name, const ValueView &argu
 	}
 	if (name == "set_code")
 		return {answered(askChosen(arguments, createObject({}, "command", "set", "code", need("code"), "version", need("version"))))};
+	if (name == "ui_guide") return {std::string(kUiGuide)};
+	if (name == "get_ui") {
+		auto answer = askChosen(arguments, createObject({}, "command", "getUi"));
+		const auto html = textOf(answer, "html");
+		answer.setMember("html", html.empty() ? "" : "(in the next block)");
+		std::vector<Block> blocks{answered(answer)};
+		if (!html.empty()) blocks.push_back(html);
+		return blocks;
+	}
+	if (name == "set_ui")
+		return {answered(askChosen(arguments, createObject({}, "command", "setUi", "html", need("html"), "version", need("version"))))};
+	if (name == "screenshot") {
+		const auto answer = askChosen(arguments, createObject({}, "command", "screenshot", "area", textOf(arguments, "area")));
+		const auto png = textOf(answer, "png");
+		if (png.empty()) return {answered(answer)};
+		return {Block{png, true}};
+	}
 	if (name == "set_control")
 		return {answered(askChosen(arguments, createObject({}, "command", "control", "name", need("name"), "value", need("value"))))};
 	if (name == "listen") {
@@ -288,15 +377,18 @@ Value handle(const std::string &method, const ValueView &params) {
 		result.addMember("tools", choc::json::parseValue(kTools));
 		cacheable();
 	} else if (method == "tools/call") {
-		std::vector<std::string> texts;
+		std::vector<Block> blocks;
 		bool failed = false;
 		try {
-			texts = callTool(textOf(params, "name"), params.isObject() && params.hasObjectMember("arguments") ? Value(params["arguments"]) : createObject({}));
+			blocks = callTool(textOf(params, "name"), params.isObject() && params.hasObjectMember("arguments") ? Value(params["arguments"]) : createObject({}));
 		} catch (const ToolError &e) {
-			texts = {e.message};
+			blocks = {e.message};
 			failed = true;
 		}
-		result.addMember("content", createArray(uint32_t(texts.size()), [&](uint32_t i) { return createObject({}, "type", "text", "text", texts[i]); }));
+		result.addMember("content", createArray(uint32_t(blocks.size()), [&](uint32_t i) {
+			                 const auto &b = blocks[i];
+			                 return b.png ? createObject({}, "type", "image", "data", b.text, "mimeType", "image/png") : createObject({}, "type", "text", "text", b.text);
+		                 }));
 		result.addMember("isError", failed);
 	} else {
 		throw Failure{-32601, "Method not found: " + method, {}};
@@ -352,7 +444,19 @@ Value argumentsFrom(const std::string &tool, const std::vector<std::string> &wor
 
 int runTool(const std::vector<std::string> &words) {
 	try {
-		for (const auto &text : callTool(words[0], argumentsFrom(words[0], {words.begin() + 1, words.end()}))) std::cout << text << "\n";
+		for (const auto &block : callTool(words[0], argumentsFrom(words[0], {words.begin() + 1, words.end()}))) {
+			if (!block.png) {
+				std::cout << block.text << "\n";
+				continue;
+			}
+			std::vector<uint8_t> data;
+			std::error_code ec;
+			const auto file = fs::temp_directory_path(ec) / ("breadboard-" + std::to_string(getpid()) + ".png");
+			std::ofstream out(file, std::ios::binary);
+			if (!choc::base64::decodeToContainer(data, block.text) || !out.write(reinterpret_cast<const char *>(data.data()), std::streamsize(data.size())))
+				throw ToolError{"The picture couldn't be saved to " + file.string()};
+			std::cout << "Saved to " << file.string() << "\n";
+		}
 		return 0;
 	} catch (const ToolError &e) {
 		std::cerr << e.message << "\n";

@@ -193,6 +193,9 @@ void Plugin::publish(std::unique_ptr<Patch> patch) {
 bool Plugin::save(const clap_ostream *stream) {
 	SavedState s;
 	s.draft = draft_;
+	s.ui = ui_;
+	s.view = view_;
+	s.visual = visual_;
 	s.slots = slots_;
 	for (uint32_t i = 0; i < kNumSlots; ++i) s.values[i] = slotValues_[i];
 	if (latest_) {
@@ -226,6 +229,9 @@ bool Plugin::load(const clap_istream *stream) {
 		nextJob_.reset();
 	}
 	draft_ = s->draft;
+	ui_ = s->ui;
+	view_ = s->view;
+	visual_ = s->visual;
 	slots_ = slots;
 	error_.clear();
 	++revision_;
@@ -358,7 +364,7 @@ choc::value::Value Plugin::request(const std::string &command, const choc::value
 
 	if (command == "poll") return poll(args);
 	if (command == "hello") {
-		return choc::value::createObject({}, "home", std::string(nameOf(home_)), "app", app_, "firstTime", !std::exchange(opened_, true), "source", draft_, "helper", helperPath(), "compiled",
+		return choc::value::createObject({}, "home", std::string(nameOf(home_)), "app", app_, "firstTime", !std::exchange(opened_, true), "source", draft_, "interface", describeInterface(), "helper", helperPath(), "compiled",
 		                                 latest_ ? latest_->source : std::string(), "revision", int64_t(revision_), "version",
 		                                 std::string(BREADBOARD_VERSION), "api", Paths::apiBase(), "publisher", publisher());
 	}
@@ -370,7 +376,20 @@ choc::value::Value Plugin::request(const std::string &command, const choc::value
 		if (editor_ && !publishedUrl_.empty()) editor_->openInBrowser(publishedUrl_);
 		return {};
 	}
-	if (command == "draft") {
+	if (command == "scope") {
+		std::array<float, kScope> samples;
+		const auto end = scopeAt_.load(std::memory_order_acquire);
+		for (uint32_t i = 0; i < kScope; ++i) samples[i] = scope_[(end - kScope + i) % scope_.size()].load(std::memory_order_relaxed);
+		return choc::value::createObject({}, "samples", choc::base64::encodeToString(samples.data(), sizeof(samples)), "sampleRate", sampleRate_);
+	}
+	if (command == "interface") {
+		ui_ = text("ui");
+		view_ = text("view");
+		visual_ = text("visual");
+		if (hostState_) hostState_->mark_dirty(host_);
+	} else if (command == "screenshot") {
+		takeScreenshot(args);
+	} else if (command == "draft") {
 		draft_ = text("source");
 		if (hostState_) hostState_->mark_dirty(host_);
 	} else if (command == "load") {
@@ -414,12 +433,28 @@ choc::value::Value Plugin::describeInstance() const {
 	out.addMember("accepts", choc::value::createArray(uint32_t(accepted.size()), [&](uint32_t i) { return std::string(nameOf(accepted[i])); }));
 	out.addMember("host", std::string(host_->name ? host_->name : ""));
 	out.addMember("running", latest_ ? latest_->name : std::string());
-	out.addMember("song", choc::value::createObject({}, "playing", songPlays_.load(std::memory_order_relaxed), "tempo", songTempo_.load(std::memory_order_relaxed)));
+	out.addMember("song", describeSong());
 	out.addMember("controls", choc::value::createArray(latest_ ? uint32_t(latest_->controls.size()) : 0, [&](uint32_t i) {
 		              const auto &c = latest_->controls[i];
 		              return choc::value::createObject({}, "name", c.name, "value", latest_->values[i].load(), "min", c.min, "max", c.max);
 	              }));
 	return out;
+}
+
+choc::value::Value Plugin::describeSong() const {
+	return choc::value::createObject({}, "playing", songPlays_.load(std::memory_order_relaxed), "tempo", songTempo_.load(std::memory_order_relaxed));
+}
+
+choc::value::Value Plugin::describeInterface() const { return choc::value::createObject({}, "ui", ui_, "view", view_, "visual", visual_); }
+
+void Plugin::takeScreenshot(const choc::value::ValueView &area) {
+	if (!editor_ || !agent_) return;
+	auto number = [&](const char *name) { return area[name].getWithDefault<double>(0); };
+	// not called once the window is gone, and the server lives as long as the window
+	editor_->snapshot(number("x"), number("y"), number("width"), number("height"), [this](std::vector<uint8_t> png) {
+		if (png.empty()) agent_->reply(choc::value::createObject({}, "error", "The window couldn't be captured"));
+		else agent_->reply(choc::value::createObject({}, "png", choc::base64::encodeToString(png.data(), png.size())));
+	});
 }
 
 std::string Plugin::agentControl(const choc::value::ValueView &args) {
@@ -488,7 +523,7 @@ void Plugin::serveAgent() {
 	const auto command = (*request)["command"].getWithDefault<std::string>("");
 	if (command == "describe") {
 		agent_->reply(describeInstance());
-	} else if (command == "get" || command == "set" || command == "context") {
+	} else if (command == "get" || command == "set" || command == "context" || command == "getUi" || command == "setUi" || command == "screenshot") {
 		agentForPage_ = *request;
 	} else if (command == "control") {
 		const auto why = agentControl(*request);
@@ -510,6 +545,7 @@ choc::value::Value Plugin::poll(const choc::value::ValueView &args) {
 	out.addMember("generation", int64_t(generation_));
 	out.addMember("revision", int64_t(revision_));
 	out.addMember("loading", job_ != nullptr);
+	out.addMember("song", describeSong());
 	out.addMember("error", error_);
 	out.addMember("name", latest_ ? latest_->name : std::string());
 	out.addMember("peak", choc::value::createArray(2, [&](uint32_t c) { return double(peak_[c].exchange(0, std::memory_order_relaxed)); }));
@@ -517,7 +553,10 @@ choc::value::Value Plugin::poll(const choc::value::ValueView &args) {
 	out.addMember("texts", choc::value::createArray(count, [&](uint32_t i) { return latest_->inner->paramText(latest_->controls[i].id, value(i)); }));
 	if (published_) out.addMember("published", *std::exchange(published_, {}));
 	if (agentForPage_) out.addMember("agent", *std::exchange(agentForPage_, {}));
-	if (uint64_t(args["revision"].getWithDefault<int64_t>(0)) != revision_) out.addMember("source", draft_);
+	if (uint64_t(args["revision"].getWithDefault<int64_t>(0)) != revision_) {
+		out.addMember("source", draft_);
+		out.addMember("interface", describeInterface());
+	}
 	if (uint64_t(args["generation"].getWithDefault<int64_t>(0)) != generation_)
 		out.addMember("controls", choc::value::createArray(count, [&](uint32_t i) {
 			              const auto &c = latest_->controls[i];
@@ -737,6 +776,18 @@ void Plugin::record(const clap_audio_buffer *out, uint32_t frames) {
 	if (r.used == r.samples.size()) listenOut_.store(std::exchange(recording_, nullptr), std::memory_order_release);
 }
 
+void Plugin::show(const clap_audio_buffer *out, uint32_t frames) {
+	if (!out || !out->channel_count) return;
+	const float scale = 1.0f / float(out->channel_count);
+	const auto at = scopeAt_.load(std::memory_order_relaxed);
+	for (uint32_t i = 0; i < frames; ++i) {
+		float sum = 0;
+		for (uint32_t c = 0; c < out->channel_count; ++c) sum += out->data32[c][i];
+		scope_[(at + i) % scope_.size()].store(sum * scale, std::memory_order_relaxed);
+	}
+	scopeAt_.store(at + frames, std::memory_order_release);
+}
+
 // The app has no song: 120 BPM, always running, so patches in time with one can be tried.
 const clap_event_transport *Plugin::appTransport(uint32_t frames) {
 	constexpr double kTempo = 120;
@@ -819,6 +870,7 @@ clap_process_status Plugin::process(const clap_process *p) {
 	}
 	if (!fadeOut) fadeIn_ = false;
 	record(out, frames);
+	show(out, frames);
 	return CLAP_PROCESS_CONTINUE;
 }
 

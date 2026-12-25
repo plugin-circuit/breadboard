@@ -19,6 +19,9 @@ struct SavedState {
 	std::string draft;                 // the editor's text, maybe not compiled
 	std::string source;                // what `module` was compiled from
 	std::string name;
+	std::string ui;                    // the custom interface, an HTML page; empty for none
+	std::string view = "generic";      // or "custom"
+	std::string visual = "off";        // the live view: "wave" or "spectrum"
 	SlotMap slots;
 	std::array<double, kNumSlots> values{};
 	std::vector<uint8_t> module;       // the WCLAP, empty for none

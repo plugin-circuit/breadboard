@@ -2,9 +2,10 @@
 import { compilePlugin, librariesUsed, libraryNotices, pluginPackage, tar, toCheck } from "@faustwave/faustwasm-webclap"
 import { notices } from "@faustwave/faustwasm-webclap/notices"
 import type * as FaustWasm from "@grame/faustwasm"
+import { customDocument, sizeOf } from "./custom/document"
 
 export type Kind = "synth" | "effect" | "midi"
-export type Adapter = { single: Uint8Array; double: Uint8Array }
+export type Adapter = { single: Uint8Array; double: Uint8Array; licence?: string } // licence: its text, for bundles
 export type Compiled = {
   module: Uint8Array<ArrayBuffer>
   name: string
@@ -23,7 +24,8 @@ const build = (
   adapter: Adapter,
   source: string,
   id: string,
-) => compilePlugin(faust, compiler, adapter, source, { id }, { args: "-ftz 2", name: "Patch" })
+  gui?: { width: number; height: number },
+) => compilePlugin(faust, compiler, adapter, source, { id, gui }, { args: "-ftz 2", name: "Patch" })
 
 export async function compile(
   faust: typeof FaustWasm,
@@ -51,17 +53,24 @@ export async function bundle(
   adapter: Adapter,
   source: string,
   id: string,
+  page?: { html: string; script: string }, // its own interface, and custom/published.ts built
 ): Promise<Bundle> {
-  const built = await build(faust, compiler, adapter, source, id)
+  const built = await build(faust, compiler, adapter, source, id, page && sizeOf(page.html))
   const { name, vendor, version } = built.info
   const licence = [
     `${name} ${version}, by ${vendor}`,
     `Licence: ${built.declared.license ?? "not stated"}`,
     "It contains the following third-party code.",
+    `# faustwasm-webclap, the plugin adapter\n\n${adapter.licence ?? ""}`,
     notices,
     libraryNotices(built.faust, built.effect),
   ].join("\n\n")
-  const packed = new Blob([tar(pluginPackage(built.module, licence)) as Uint8Array<ArrayBuffer>])
+  const files = new Map<string, Uint8Array>()
+  if (page) {
+    const text = customDocument(page.html, page.script, { BREADBOARD_DESCRIPTION: built.description })
+    files.set("index.html", new TextEncoder().encode(text))
+  }
+  const packed = new Blob([tar(pluginPackage(built.module, licence, files)) as Uint8Array<ArrayBuffer>])
   const zipped = await new Response(packed.stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()
   return {
     bundle: new Uint8Array(zipped),

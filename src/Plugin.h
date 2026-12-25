@@ -60,6 +60,9 @@ private:
 	plugincircuit::InnerHostCallbacks callbacks();
 	choc::value::Value poll(const choc::value::ValueView &args);
 	choc::value::Value describeInstance() const;
+	choc::value::Value describeInterface() const;
+	choc::value::Value describeSong() const;
+	void takeScreenshot(const choc::value::ValueView &area);
 	std::string agentControl(const choc::value::ValueView &args);
 	std::string startListening(const choc::value::ValueView &args);
 	std::string publish(const std::string &command, const choc::value::ValueView &args);
@@ -97,6 +100,7 @@ private:
 	SlotMap slots_;
 	std::array<std::atomic<double>, kNumSlots> slotValues_{}; // normalized, also for parameters without a control
 	std::string draft_, error_;
+	std::string ui_, view_ = "generic", visual_ = "off"; // State.h
 	bool opened_ = false; // the page was shown before
 	uint64_t revision_ = 1; // the DAW loaded a state: the page shows its code
 
@@ -147,6 +151,12 @@ private:
 	void toHost(uint16_t type, uint32_t slot, double value, uint32_t time);
 	std::array<std::atomic<float>, 2> peak_{};
 	std::atomic<uint32_t> tail_{0};
+	// the newest output, mono, for the live view. Written over without waiting: a picture may hold a few samples that are
+	// newer than the rest.
+	static constexpr uint32_t kScope = 2048;
+	std::array<std::atomic<float>, 2 * kScope> scope_{};
+	std::atomic<uint32_t> scopeAt_{0}; // samples written so far
+	void show(const clap_audio_buffer *out, uint32_t frames);
 	std::atomic<bool> songPlays_{false}; // what the host last said, for agents
 	std::atomic<double> songTempo_{0};   // 0: it didn't say
 

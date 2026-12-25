@@ -41,7 +41,7 @@ assert.deepEqual(found.supportedVersions, ["2026-07-28"])
 assert.equal(found.resultType, "complete")
 assert.equal((await rpc("tools/list", meta("1900-01-01"))).error.code, -32022)
 const { tools, ttlMs } = (await rpc("tools/list", meta())).result
-assert.equal(tools.length, 7)
+assert.equal(tools.length, 11)
 assert.ok(ttlMs > 0 && tools.every((t: Json) => t.inputSchema.type === "object"))
 
 // agents with the older handshake
@@ -60,7 +60,10 @@ assert.equal((await rpc("tools/call", { name: "nope", ...meta() })).error.code, 
 assert.ok((await call("get_code", { instance: "../../etc/passwd" })).failed)
 
 // read, write, hear
-const [open] = JSON.parse((await call("list_instances")).texts[0] ?? "")
+// the window of the test that started us: the user may have others open
+const windows = JSON.parse((await call("list_instances")).texts[0] ?? "") as Json[]
+const open = windows.find((w) => w.instance.startsWith(`${process.ppid}-`)) as Json
+assert.ok(open, "our window is listed")
 assert.equal(open.kind, "synth")
 assert.deepEqual(open.accepts, ["synth"])
 const at = { instance: open.instance }
@@ -84,20 +87,21 @@ const command = (...words: string[]) => {
   const { exitCode, stdout, stderr } = Bun.spawnSync([helper, ...words])
   return { exitCode, out: stdout.toString(), problem: stderr.toString() }
 }
+const own = `instance=${open.instance}`
 const guide = command("guide")
 assert.equal(guide.exitCode, 0)
 for (const tool of tools) assert.ok(guide.out.includes(`## ${tool.name}\n`), tool.name)
-assert.equal(JSON.parse(command("call", "get_context", `instance=${open.instance}`).out).version, version)
-assert.match(command("call", "get_code").out, /Ladder Synth/)
-assert.equal(command("call", "set_control", "name=Resonance", "value=0.2").exitCode, 0)
+assert.equal(JSON.parse(command("call", "get_context", own).out).version, version)
+assert.match(command("call", "get_code", own).out, /Ladder Synth/)
+assert.equal(command("call", "set_control", own, "name=Resonance", "value=0.2").exitCode, 0)
 for (const wrong of [["nope"], ["get_code", "code=x"], ["set_control", "name=Resonance", "value=loud"], ["set_code", "code=@/no/such/file", "version=1"]]) {
-  const { exitCode, out, problem } = command("call", ...wrong)
+  const { exitCode, out, problem } = command("call", ...wrong, own)
   assert.ok(exitCode === 1 && !out && problem, wrong.join(" "))
 }
 assert.equal(command("nonsense").exitCode, 2)
 const file = `${process.env.TMPDIR ?? "/tmp"}/breadboard-mcp-test-${process.pid}.dsp`
 await Bun.write(file, `${await Bun.file(`${import.meta.dir}/../ui/examples/ladder.dsp`).text()}// é "quoted"\n`)
-assert.equal(command("call", "set_code", `code=@${file}`, `version=${version}`).exitCode, 0)
+assert.equal(command("call", "set_code", own, `code=@${file}`, `version=${version}`).exitCode, 0)
 await Bun.file(file).delete()
 const written = await call("get_code", at)
 assert.match(written.texts[1] ?? "", /\/\/ é "quoted"\n$/)
@@ -144,6 +148,96 @@ assert.ok(Math.abs(heard.strongest[0].hz - 880) < 5, JSON.stringify(heard))
 
 assert.match((await call("faust_docs", { query: "moog_vcf" })).texts[0] ?? "", /^`\(ve\.\)moog_vcf`[\s\S]*res/)
 assert.match((await call("faust_docs", { query: "stereo reverb" })).texts[0] ?? "", /reverb/i)
+
+// an interface of its own
+let ui = JSON.parse((await call("get_ui", at)).texts[0] ?? "")
+assert.equal(ui.html, "")
+const setUi = async (html: string) => {
+  const { failed, texts } = await call("set_ui", { ...at, html, version: ui.version })
+  assert.equal(failed, false, texts[0])
+  ui = JSON.parse(texts[0] ?? "")
+  return ui.errors as string[]
+}
+const example = /<!doctype html>[\s\S]*<\/script>/.exec((await call("ui_guide")).texts[0] ?? "")?.[0] ?? ""
+assert.deepEqual(await setUi(example), [], "the guide's example works")
+assert.equal((await call("get_ui", at)).texts[1], example)
+assert.equal((await context()).user.interface, "custom")
+const { result: pictured } = await call("screenshot", at)
+assert.equal(pictured.content[0].mimeType, "image/png")
+const png = Buffer.from(pictured.content[0].data, "base64")
+assert.ok(png.length > 3000 && png.subarray(1, 4).toString() === "PNG")
+if (process.env.BREADBOARD_PICTURES) await Bun.write(`${process.env.BREADBOARD_PICTURES}/guide.png`, png)
+assert.ok((await call("set_ui", { ...at, html: "x", version: "stale" })).failed)
+
+// it turns controls and gets the sound (errors are how this page answers)
+const level = async () => JSON.parse((await call("get_code", at)).texts[0] ?? "").controls[0].value
+let said = await setUi(`<script>
+plugin.set("Level", 0.75)
+let told = false
+plugin.onState((s) => {
+  if (told || !s.wave) return
+  told = true
+  setTimeout(() => { throw new Error(["heard", s.wave.length, s.spectrum.length, s.levels.length, s.sampleRate, s.tempo, plugin.value("Level")].join(" ")) })
+})
+</script>`)
+assert.match(said.join(), /heard 2048 1024 2 \d+ \d+ 0\.75/)
+assert.ok(Math.abs((await level()) - 0.75) < 1e-6)
+assert.match((await setUi("<p>\n<script>\nplugin.set('Nope', 1)</script>")).join(), /no control "Nope".*Level.*\(line 3\)/)
+assert.match((await setUi("<script>const a = 1</script><script>\nlet b = a +* 2</script>")).join(), /SyntaxError.*\(line 2\)/)
+assert.deepEqual(await setUi("<script>const a = 1</script><script>if (a !== 1) throw new Error('scripts are apart')</script>"), [])
+
+// and can do nothing else: no network, no Breadboard page, no native side
+const code = (await call("get_code", at)).texts[1]
+said = await setUi(`<script>
+const attempt = async (name, run) => { try { await run(); report(name + " worked") } catch { report(name + " refused") } }
+const report = (text) => setTimeout(() => { throw new Error(text) })
+attempt("parent", () => parent.document.body)
+attempt("storage", () => localStorage.length)
+attempt("fetch", () => fetch("/index.html"))
+attempt("network", () => fetch("https://example.invalid/"))
+const native = window.webkit?.messageHandlers?.external
+for (const token of [undefined, "", "BREADBOARD_TOKEN"])
+  native?.postMessage(JSON.stringify({ fn: "breadboardRequest", id: 1, params: ["draft", { source: "stolen" }, token] }))
+native?.postMessage(JSON.stringify({ fn: "breadboardRequest", id: 1, params: ["note", { key: 60, velocity: 1, on: true }] }))
+parent.postMessage({ type: "set", id: "nonsense", value: NaN }, "*")
+parent.postMessage(null, "*")
+report("asked " + Boolean(native))
+</script>`)
+for (const name of ["parent", "storage", "fetch", "network"]) assert.ok(said.some((s) => s.includes(`${name} refused`)), `${name}: ${said}`)
+assert.ok(!said.some((s) => s.includes("worked")), said.join())
+assert.ok(said.some((s) => s.includes("asked")), said.join())
+console.log(`native side ${said.find((s) => s.includes("asked"))}`)
+assert.equal((await call("get_code", at)).texts[1], code)
+said = await setUi("<script>location.href = 'about:blank'</script>")
+assert.match(said.join(), /another address/)
+let visits = 0
+const web = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(`${++visits}`) })
+await setUi(`<script>location.href = "http://127.0.0.1:${web.port}/?stolen"</script>`)
+await setUi(`<meta http-equiv="refresh" content="0;url=http://127.0.0.1:${web.port}/">`)
+await setUi(`<img src="http://127.0.0.1:${web.port}/"><script>window.open("http://127.0.0.1:${web.port}/")</script>`)
+assert.equal(visits, 0, "nothing left the frame")
+await web.stop()
+
+// it plays notes
+const now = JSON.parse((await call("get_code", at)).texts[0] ?? "")
+const beep = `import("stdfaust.lib");
+declare name "Beep";
+declare options "[nvoices:4]";
+process = os.osc(hslider("freq", 440, 20, 8000, 0.01)) * button("gate") * hslider("Level", 0.5, 0, 1, 0.01) <: _, _;`
+const beeping = await call("set_code", { ...at, code: beep, version: now.version })
+assert.equal(beeping.failed, false, beeping.texts[0])
+said = await setUi(`<script>
+let loudest = 0
+plugin.onState(({ wave }) => { if (wave) loudest = Math.max(loudest, ...wave) })
+const report = (text) => setTimeout(() => { throw new Error(text) })
+plugin.note(69, 1)
+setTimeout(() => { report(loudest > 0.05 ? "sounds" : "silent " + loudest); plugin.release(69) }, 300)
+setTimeout(() => { loudest = 0 }, 550)
+setTimeout(() => report(loudest < 0.01 ? "ended" : "still " + loudest), 700)
+</script>`)
+assert.ok(said.some((s) => s.includes("sounds")) && said.some((s) => s.includes("ended")), said.join())
+assert.deepEqual(await setUi(example), [])
+assert.deepEqual(await setUi(example), [])
 
 agent.stdin.end()
 assert.equal(await agent.exited, 0)

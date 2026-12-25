@@ -116,9 +116,81 @@ main {
 }
 aside {
   display: flex;
-  width: 280px;
+  width: 320px;
   border-left: 1px solid var(--c-line);
   background: var(--c-surface);
+}
+#interface {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 0;
+}
+.bar select {
+  flex: 1;
+  min-width: 0;
+}
+.tabs {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+#scope {
+  flex: none;
+  width: calc(100% - 28px);
+  height: 110px;
+  margin: 10px 14px 0;
+  border-radius: 8px;
+  background: var(--c-bg-sunken);
+}
+#custom {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: 10px;
+}
+#custom .empty {
+  margin: 4px 14px;
+}
+#custom iframe {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: var(--c-bg);
+}
+#custom-error {
+  order: 1;
+  max-height: 90px;
+  margin: 0;
+  padding: 8px 14px;
+  color: var(--c-danger);
+  font: 12px / 1.5 var(--f-mono);
+  white-space: pre-wrap;
+  overflow-y: auto;
+}
+[data-view="custom"] #custom {
+  display: flex;
+}
+[data-view="custom"] :is(#controls, #scope, #visual),
+[data-view="generic"] #hide-code-label,
+[data-view="custom"][data-wide] #editor {
+  display: none;
+}
+[data-view="custom"] aside {
+  width: 50%;
+}
+[data-view="custom"][data-wide] aside {
+  width: 100%;
 }
 #controls {
   flex: 1;
@@ -315,4 +387,18 @@ summary {
 #connect {
   max-height: 85vh;
   overflow-y: auto;
+}
+.tabs [data-view] {
+  padding: 0 10px;
+}
+.tabs [data-view="generic"] {
+  border-radius: 8px 0 0 8px;
+}
+.tabs [data-view="custom"] {
+  border-left: 0;
+  border-radius: 0 8px 8px 0;
+}
+.tabs [aria-pressed="true"] {
+  background: var(--c-accent-soft);
+  color: var(--p-violet-300);
 }

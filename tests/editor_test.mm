@@ -149,7 +149,57 @@ int main(int argc, char **argv) {
 			CHECK(task.terminationStatus == 0);
 			CHECK(h.gestures > 0 && h.valuesOut > 0, "the DAW hears of the agent's control change");
 			gui->destroy(h.plugin);
+
+			// the project keeps the agent's interface, and publishing takes it along
+			TestHost again(argv[1], kind);
+			CHECK(again.load(h.save()));
+			gui = (const clap_plugin_gui *)again.plugin->get_extension(again.plugin, CLAP_EXT_GUI);
+			CHECK(gui->create(again.plugin, CLAP_WINDOW_API_COCOA, false) && gui->set_parent(again.plugin, &parent));
+			web = findWeb(window.contentView);
+			WKWebView *host = nil;
+			auto wait = [&](const char *what, const std::function<bool()> &ok) {
+				for (int i = 0; i < 200 && !ok(); ++i) again.idle(), pump(0.05);
+				CHECK(ok(), "%s | %s", what, (js(web, "document.getElementById('publish-message').textContent") + (host ? js(host, "asked + ' ' + frame.contentDocument.documentElement.outerHTML.length") : "")).c_str());
+			};
+			wait("the interface is restored", [&] { return js(web, "document.body.dataset.view + document.querySelectorAll('#custom iframe').length") == "custom1"; });
+			CHECK(js(web, "document.querySelector('meta[name=token]') === null") == "1", "the page keeps its secret");
+			click("#publish-button");
+			js(web, "for (const [name, value] of [['name', 'Beep'], ['author', 'Tester']]) { const f = document.querySelector(`#publish [name=${name}]`); "
+			        "f.value = value; f.dispatchEvent(new Event('input', {bubbles: true})) }; 0");
+			CHECK(js(web, "document.getElementById('publish-page').hidden") == "0", "says that the interface goes along");
+			std::filesystem::create_directories(home);
+			stubSavePanel();
+			saveTo = [NSURL fileURLWithPath:@((home + "/custom.wclap.tar.gz").c_str())];
+			click("[data-publish=export]");
+			wait("published", [&] { return std::filesystem::exists(home + "/custom.wclap.tar.gz"); });
+			pump(0.3);
+			CHECK(std::system(("cd '" + home + "' && tar xzf custom.wclap.tar.gz").c_str()) == 0);
+
+			// the published page, with a plugin that answers as the adapter does: half way up, then what the page sets
+			NSString *page = [NSString stringWithContentsOfFile:@((home + "/index.html").c_str()) encoding:NSUTF8StringEncoding error:nil];
+			CHECK(page.length > 0, "the bundle has the page");
+			NSData *quoted = [NSJSONSerialization dataWithJSONObject:@[ page ] options:0 error:nil];
+			NSString *literal = [[[NSString alloc] initWithData:quoted encoding:NSUTF8StringEncoding] stringByReplacingOccurrencesOfString:@"</" withString:@"<\\/"];
+			host = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 640, 400)];
+			[window.contentView addSubview:host];
+			[host loadHTMLString:[NSString stringWithFormat:@"<iframe width=600 height=380></iframe><script>const page = %@[0]; const got = []; let asked = 0;"
+			                                                 "const id = JSON.parse(/BREADBOARD_DESCRIPTION = (.*?\\});/s.exec(page)[1]).params.find(p => p.label === 'Level').id;"
+			                                                 "const frame = document.querySelector('iframe'); addEventListener('message', ({data}) => {"
+			                                                 "const d = new DataView(data); if (data.byteLength > 1) return got.push(d.getUint8(0) + ':' + (data.byteLength >= 5 ? d.getUint32(1, true) === id : ''));"
+			                                                 "++asked; const b = new ArrayBuffer(44), s = new DataView(b); s.setUint8(0, 1); s.setUint16(2, 1, true); s.setUint32(24, id, true); s.setFloat64(28, 0.25, true);"
+			                                                 "frame.contentWindow.postMessage(b, '*') }); frame.srcdoc = page</script>", literal]
+			             baseURL:nil];
+			wait("the published page asks its plugin", [&] { return js(host, "asked > 0 && frame.contentDocument.querySelector('input')?.value") == "0.25"; });
+			CHECK(js(host, "frame.contentDocument.querySelector('input').value") == "0.25", "and shows its value: %s", js(host, "frame.contentDocument.querySelector('input')?.value").c_str());
+			CHECK(js(host, "frame.contentDocument.getElementById('scope').hidden") == "1", "without a waveform it hides the view");
+			js(host, "{const s = frame.contentDocument.querySelector('input'); s.onpointerdown(); s.value = 0.75; s.oninput(); s.onpointerup()}; 0");
+			wait("and turns it", [&] { return js(host, "got.length") == "3"; });
+			CHECK(js(host, "got.every(g => g.endsWith(':true'))") == "1", "%s", js(host, "got.join()").c_str());
+
+			gui->destroy(again.plugin);
 			h.stop();
+			std::error_code ec;
+			std::filesystem::remove_all(home, ec);
 			checkAudioAllocations();
 			std::fprintf(stderr, "ok\n");
 			std::_Exit(0);
@@ -214,8 +264,24 @@ int main(int argc, char **argv) {
 		click("[data-publish=export]");
 		waitFor("saved as a file", [&] { return message().rfind("Saved to ", 0) == 0; });
 		CHECK(std::system(("cd '" + home + "' && tar xzf saved.wclap.tar.gz && grep -q breadboard.test-author.test-one module.wasm && "
-		                                    "grep -q 'Licence: MIT' LICENSE").c_str()) == 0);
+		                                    "grep -q 'Licence: MIT' LICENSE && grep -q 'Mani Weber' LICENSE").c_str()) == 0);
 		CHECK(js(web, "document.querySelector('.cm-content').textContent.includes('declare author \"Tést Author\";')") == "1", "the code says who made it");
+		CHECK(std::system(("cd '" + home + "' && test ! -e index.html").c_str()) == 0, "generic: no page");
+
+		// the live view, then an interface of its own in the published plugin
+		if (kind == "midi") {
+			CHECK(js(web, "document.getElementById('visual').hidden") == "1");
+		} else {
+			auto drawn = [&] { return js(web, "{const c = document.getElementById('scope'); c.width > 0 && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some(v => v)}") == "1"; };
+			for (const char *visual : {"wave", "spectrum"}) {
+				js(web, std::string("{const v = document.getElementById('visual'); v.value = '") + visual + "'; v.dispatchEvent(new Event('change'))}; document.getElementById('publish').close(); 0");
+				if (keys) h.note(57, true);
+				waitFor("the live view draws", drawn);
+				pump(0.3);
+				snapshot(std::string("-") + visual);
+			}
+			if (keys) h.note(57, false);
+		}
 		saveTo = nil;
 		click("[data-publish=export]");
 		waitFor("cancelled", [&] { return message().empty(); });

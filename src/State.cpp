@@ -58,6 +58,9 @@ bool writeState(const SavedState &state, const clap_ostream *stream) {
 	json.addMember("draft", state.draft);
 	json.addMember("source", state.source);
 	json.addMember("name", state.name);
+	json.addMember("ui", state.ui);
+	json.addMember("view", state.view);
+	json.addMember("visual", state.visual);
 	json.addMember("slots", choc::value::createArray(kNumSlots, [&](uint32_t i) { return state.slots[i]; }));
 	json.addMember("values", choc::value::createArray(kNumSlots, [&](uint32_t i) { return state.values[i]; }));
 	const auto text = choc::json::toString(json);
@@ -78,6 +81,12 @@ std::optional<SavedState> readState(const clap_istream *stream) {
 		state.draft = json["draft"].getWithDefault<std::string>("");
 		state.source = json["source"].getWithDefault<std::string>("");
 		state.name = json["name"].getWithDefault<std::string>("");
+		auto optional = [&](const char *name, std::string &out) { // newer than the first projects
+			if (json.hasObjectMember(name)) out = json[name].getWithDefault<std::string>(out);
+		};
+		optional("ui", state.ui);
+		optional("view", state.view);
+		optional("visual", state.visual);
 		const auto slots = json["slots"], values = json["values"];
 		for (uint32_t i = 0; i < kNumSlots; ++i) {
 			if (slots.isArray() && i < slots.size()) state.slots[i] = slots[i].getWithDefault<int64_t>(kNoControl);

@@ -26,6 +26,8 @@ public:
 	// window is gone.
 	using Saved = std::function<void(const std::string &error, const std::string &path)>;
 	virtual void saveFile(const std::string &name, std::vector<uint8_t> data, Saved done) = 0;
+	// A PNG of part of the page, empty if it failed; not called once the window is gone.
+	virtual void snapshot(double x, double y, double width, double height, std::function<void(std::vector<uint8_t> png)> done) = 0;
 	virtual void openInBrowser(const std::string &url) = 0;
 
 	static constexpr uint32_t kWidth = 980, kHeight = 640, kMinWidth = 640, kMinHeight = 400;

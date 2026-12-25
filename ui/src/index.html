@@ -2,6 +2,9 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="token" content="BREADBOARD_TOKEN" />
+    <!-- a custom interface can't take its frame to another address -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'none'" />
     <title>Breadboard</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
@@ -20,7 +23,29 @@
     <main>
       <section id="editor" aria-label="Faust code"></section>
       <aside>
-        <div id="controls"></div>
+        <div id="interface">
+          <div class="bar">
+            <fieldset class="tabs" aria-label="Interface">
+              <button type="button" data-view="generic">Generic</button>
+              <button type="button" data-view="custom">Custom</button>
+            </fieldset>
+            <select id="visual" aria-label="Live view">
+              <option value="off">No live view</option>
+              <option value="wave">Waveform</option>
+              <option value="spectrum">Spectrum</option>
+            </select>
+            <label id="hide-code-label"><input type="checkbox" id="hide-code" /> Hide code</label>
+          </div>
+          <canvas id="scope" hidden></canvas>
+          <div id="controls"></div>
+          <div id="custom">
+            <p id="custom-empty" class="empty">
+              No interface of its own yet. Connect an agent and ask it for one, for example "Make an interface with big
+              knobs and a spectrum".
+            </p>
+            <pre id="custom-error" hidden></pre>
+          </div>
+        </div>
         <div id="meter" aria-hidden="true"><i></i><i></i></div>
       </aside>
     </main>
@@ -47,6 +72,9 @@
         <label class="wide">Description <input name="description" maxlength="500" /></label>
       </div>
       <p id="publish-licences" hidden></p>
+      <p id="publish-page" hidden>
+        Your custom interface goes with it. Levels, waveform and spectrum don't reach it outside Breadboard yet.
+      </p>
       <h3>Upload to Plugin Circuit</h3>
       <p>
         Everyone who can open <span id="publish-api"></span> can then load it. Uploading under the same name and author

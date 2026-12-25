@@ -3,7 +3,7 @@
 import type * as FaustWasm from "@grame/faustwasm"
 import { type Adapter, type Bundle, bundle, type Compiled, compile } from "./compile"
 
-export type CompileRequest = { id: number; source: string; bundleAs?: string } // bundleAs: a plugin id
+export type CompileRequest = { id: number; source: string; bundleAs?: string; page?: string } // bundleAs: a plugin id; page: its HTML
 export type CompileReply =
   | ({ id: number; ok: true; ms: number } & Compiled)
   | ({ id: number; ok: true } & Bundle)
@@ -22,12 +22,13 @@ const bytes = async (path: string) => {
 async function start() {
   const url = `${base}faust/index.js`
   const faust = (await import(url)) as typeof FaustWasm
-  const [module, single, double] = await Promise.all([
+  const [module, single, double, licence] = await Promise.all([
     faust.instantiateFaustModuleFromFile(`${base}faust/libfaust-wasm.js`),
     bytes("adapter/single.wasm"),
     bytes("adapter/double.wasm"),
+    bytes("adapter/LICENSE"),
   ])
-  const adapter: Adapter = { single, double }
+  const adapter: Adapter = { single, double, licence: new TextDecoder().decode(licence) }
   return { faust, adapter, compiler: new faust.FaustCompiler(new faust.LibFaust(module)) }
 }
 const ready = start()
@@ -36,12 +37,14 @@ ready.catch(() => {}) // reported by the first request
 const post = (reply: CompileReply, transfer: Transferable[] = []) =>
   (self as unknown as Worker).postMessage(reply, transfer)
 
-async function answer({ id, source, bundleAs }: CompileRequest) {
+async function answer({ id, source, bundleAs, page }: CompileRequest) {
   try {
     const { faust, adapter, compiler } = await ready
     const t0 = performance.now()
     if (bundleAs !== undefined) {
-      const result = await bundle(faust, compiler, adapter, source, bundleAs)
+      const custom =
+        page === undefined ? undefined : { html: page, script: new TextDecoder().decode(await bytes("published.js")) }
+      const result = await bundle(faust, compiler, adapter, source, bundleAs, custom)
       post({ id, ok: true, ...result }, [result.bundle.buffer])
       return
     }

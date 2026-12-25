@@ -12,6 +12,7 @@ import type { Bundle, Kind } from "./compile"
 import type { CompileReply, CompileRequest } from "./compiler.worker"
 import { faust } from "./faust-language"
 import { type AgentRequest, base64, type Control, host, type Phase, type UserContext } from "./host"
+import { setUpInterface } from "./interface"
 import { declared, setUpPublishing } from "./publish"
 
 const byId = <T extends HTMLElement>(id: string) => {
@@ -133,6 +134,8 @@ function userContext(): UserContext {
     ...(typedAt && { typedSecondsAgo: secondsSince(typedAt) }),
     ...(turned && { turned: { control: turned.control, secondsAgo: secondsSince(turned.at) } }),
     ...(!errorBox.hidden && { shownError: errorBox.textContent ?? "" }),
+    interface: ui.now().view,
+    ...(ui.errors().length && { interfaceErrors: ui.errors() }),
   }
 }
 
@@ -140,6 +143,17 @@ async function serve(request: AgentRequest) {
   const state = () => ({ code: source(), version: versionOf(source()) })
   if (request.command === "get") return host.agentReply(state())
   if (request.command === "context") return host.agentReply({ version: state().version, user: userContext() })
+  if (request.command === "screenshot") return host.screenshot(ui.screenshot(request.area ?? ""))
+  const page = () => ({ version: versionOf(ui.now().ui) })
+  if (request.command === "getUi") return host.agentReply({ ...page(), html: ui.now().ui, errors: ui.errors() })
+  if (request.command === "setUi") {
+    if (request.version !== versionOf(ui.now().ui))
+      return host.agentReply({ error: "The interface has changed since you read it. Read it again with get_ui." })
+    startDialog.close()
+    const errors = await ui.set(request.html)
+    say("An agent changed the interface", errors.length ? "error" : "ok")
+    return host.agentReply({ ...page(), errors })
+  }
   if (request.version !== versionOf(source()))
     return host.agentReply({ error: "The code has changed since you read it. Read it again, then make your change." })
   startDialog.close()
@@ -172,7 +186,14 @@ let misplaced = "" // why the patch can't do its work in this plugin
 const bundles = new Map<number, { resolve: (bundle: Bundle) => void; reject: (error: Error) => void }>()
 
 function bundle(text: string, id: string): Promise<Bundle> {
-  worker.postMessage({ id: ++latest, source: text, bundleAs: id } satisfies CompileRequest)
+  const { view, ui: html } = ui.now()
+  const page = view === "custom" && html ? html : undefined
+  worker.postMessage({
+    id: ++latest,
+    source: text,
+    bundleAs: id,
+    ...(page !== undefined && { page }),
+  } satisfies CompileRequest)
   return new Promise((resolve, reject) => bundles.set(latest, { resolve, reject }))
 }
 
@@ -300,6 +321,7 @@ async function poll() {
     if (state.source !== undefined) {
       revision = state.revision // the DAW loaded another state
       setSource(state.source)
+      if (state.interface) ui.restore(state.interface)
       if (state.source) startDialog.close()
       say("Restored with the project", "ok")
     }
@@ -307,7 +329,9 @@ async function poll() {
       generation = state.generation
       byId("patch").textContent = state.name
       showControls(state.controls)
+      ui.patch(state.controls, state.generation)
     }
+    ui.news(state)
     sliders.forEach(({ input, output }, i) => {
       if (i !== held) input.value = String(state.values[i])
       output.textContent = state.texts[i] ?? ""
@@ -398,6 +422,15 @@ const isKind = (text: string | undefined): text is Kind => text !== undefined &&
 
 const hello = await host.hello()
 revision = hello.revision
+const ui = setUpInterface({
+  levels: () => [levels[0] ?? 0, levels[1] ?? 0],
+  canPlay: hello.app || hello.home !== "effect",
+})
+ui.onTurned((control) => {
+  turned = { control, at: performance.now() }
+})
+ui.restore(hello.interface)
+if (!hello.app && hello.home === "midi") byId("visual").hidden = true // it makes no sound
 
 function whyMisplaced(kind: Kind, voices: number): string {
   if (hello.app || kind === hello.home) return ""
@@ -408,6 +441,7 @@ function whyMisplaced(kind: Kind, voices: number): string {
 function begin(text: string) {
   setSource(text) // Cmd+Z brings the old code back
   void host.draft(text)
+  ui.newPatch()
   run()
 }
 
@@ -461,6 +495,7 @@ const published = setUpPublishing(hello, {
     run()
   },
   licences: () => licences,
+  hasPage: () => ui.now().view === "custom" && Boolean(ui.now().ui),
   bundle,
   hash: versionOf,
 })
@@ -503,3 +538,4 @@ if (!hello.source) say("")
 else if (source() !== hello.compiled) run()
 else say("Restored with the project", "ok")
 void poll()
+ui.start()

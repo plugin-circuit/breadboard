@@ -5,13 +5,17 @@
 
 #include <choc/gui/choc_MessageLoop.h>
 #include <choc/gui/choc_WebView.h>
+#include <choc/text/choc_StringUtilities.h>
 
 #import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
 
+#include <algorithm>
 #include <cstring>
 #include <dlfcn.h>
 #include <fstream>
 #include <iterator>
+#include <random>
 
 @interface BreadboardContainerView : NSView
 @end
@@ -65,6 +69,15 @@ std::optional<Resource> serve(std::string path) {
 	return readFile(pageFolder() / relative);
 }
 
+// A custom interface runs in a frame of the page, and WebKit lets every frame post to the native side. So the page itself
+// gets a secret in its HTML, which the frame can't read, and only requests that carry it are answered.
+std::string makeToken() {
+	std::random_device random;
+	std::string token;
+	for (int i = 0; i < 8; ++i) token += choc::text::createHexString(uint32_t(random()), 8);
+	return token;
+}
+
 class MacEditor final : public Editor {
 public:
 	explicit MacEditor(Plugin &p) : plugin(p) {}
@@ -79,11 +92,22 @@ public:
 		choc::ui::WebView::Options options;
 		options.acceptsFirstMouseClick = true;
 		options.transparentBackground = true;
-		options.fetchResource = serve;
+		options.fetchResource = [this](const std::string &path) {
+			auto resource = serve(path);
+			if (resource && resource->mimeType == "text/html") {
+				static constexpr std::string_view kPlace = "BREADBOARD_TOKEN";
+				const auto at = std::search(resource->data.begin(), resource->data.end(), kPlace.begin(), kPlace.end());
+				if (at != resource->data.end()) {
+					const auto next = resource->data.erase(at, at + std::ptrdiff_t(kPlace.size()));
+					resource->data.insert(next, token.begin(), token.end());
+				}
+			}
+			return resource;
+		};
 		web = std::make_unique<choc::ui::WebView>(options);
 		if (!web->loadedOK()) return false;
 		web->bind("breadboardRequest", [this](const choc::value::ValueView &args) -> choc::value::Value {
-			if (!args.isArray() || args.size() < 2 || !args[0].isString()) return {};
+			if (!args.isArray() || args.size() < 3 || !args[0].isString() || args[2].getWithDefault<std::string>("") != token) return {};
 			return plugin.request(args[0].getWithDefault<std::string>(""), args[1]);
 		});
 		container = [[BreadboardContainerView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
@@ -129,12 +153,26 @@ public:
 			if (!open.expired()) done(problem, path);
 		}];
 	}
+	void snapshot(double x, double y, double w, double h, std::function<void(std::vector<uint8_t>)> done) override {
+		auto *configuration = [WKSnapshotConfiguration new];
+		configuration.rect = NSMakeRect(x, y, w, h);
+		std::weak_ptr<bool> open = alive;
+		[(__bridge WKWebView *)web->getViewHandle() takeSnapshotWithConfiguration:configuration
+		                                                        completionHandler:^(NSImage *image, NSError *) {
+			                                                        if (open.expired()) return;
+			                                                        NSData *tiff = image.TIFFRepresentation;
+			                                                        NSData *png = tiff ? [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+			                                                        const auto *bytes = static_cast<const uint8_t *>(png.bytes);
+			                                                        done(png ? std::vector<uint8_t>(bytes, bytes + png.length) : std::vector<uint8_t>());
+		                                                        }];
+	}
 	void openInBrowser(const std::string &url) override {
 		if (NSURL *address = [NSURL URLWithString:@(url.c_str())]) [NSWorkspace.sharedWorkspace openURL:address];
 	}
 
 private:
 	Plugin &plugin;
+	const std::string token = makeToken();
 	std::unique_ptr<choc::ui::WebView> web;
 	BreadboardContainerView *container = nil;
 	choc::messageloop::Timer timer;

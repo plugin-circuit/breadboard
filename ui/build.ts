@@ -16,6 +16,16 @@ const built = await Bun.build({
   minify: true,
   naming: "[name].[ext]",
 })
+// what runs in front of a custom interface: plain scripts, put into its page as text
+const scripts = await Bun.build({
+  entrypoints: [join(here, "src/custom/frame.ts"), join(here, "src/custom/published.ts")],
+  outdir: out,
+  target: "browser",
+  format: "iife",
+  minify: true,
+  naming: "[name].[ext]",
+})
+if (!scripts.success) throw new AggregateError(scripts.logs, "The custom interface's scripts don't build")
 if (!built.success) throw new AggregateError(built.logs, "The page doesn't build")
 
 const copy = (from: string, to: string) => cp(from, join(out, to), { recursive: true })
