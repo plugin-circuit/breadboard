@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT-0
 // `plugin`, the object a custom interface talks to. The same in Breadboard (frame.ts) and in a published plugin
 // (published.ts), so a page works in both unchanged. Described for agents in mcp/main.cpp, kUiGuide.
 export type Param = {

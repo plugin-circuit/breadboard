@@ -3,6 +3,7 @@
 Write a synth, audio effect or MIDI effect in [Faust](https://faust.grame.fr) inside the DAW and hear it on the track while you type.
 Prototype, macOS only. Licensed under the [GNU AGPL, version 3](LICENSE).
 The examples a patch starts from are under [MIT-0](ui/examples/LICENSE): what you make from them is yours.
+So is the script that a published custom interface contains ([MIT-0](ui/src/custom/LICENSE)).
 
 ## Build
 

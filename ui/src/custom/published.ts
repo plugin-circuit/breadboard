@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT-0
 // Runs inside a published plugin's page, before its own code: `plugin` over the messages of the Faust adapter.
 import { type PluginDescription, PluginGui } from "@faustwave/faustwasm-webclap/gui"
 import { makeApi } from "./api"

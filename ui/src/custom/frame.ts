@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT-0
 // Runs inside the custom interface's frame, before its own code (../interface.ts puts it there).
 import { makeApi, type Param, type State } from "./api"
 import type { PageScript } from "./document"

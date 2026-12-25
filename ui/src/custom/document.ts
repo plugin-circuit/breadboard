@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT-0
 // Puts our script in front of a custom page. The page is one HTML document and may load nothing from outside itself.
 const POLICY =
   "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; " +
