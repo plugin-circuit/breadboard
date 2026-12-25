@@ -11,7 +11,9 @@
       <select id="examples" aria-label="Load an example"></select>
       <span id="patch"></span>
       <span id="status" role="status"></span>
-      <button type="button" id="agents">Connect an agent</button>
+      <button type="button" id="new">New</button>
+      <button type="button" id="agents">Agents</button>
+      <button type="button" id="publish-button">Publish</button>
       <label><input type="checkbox" id="auto" checked /> Run as I type</label>
       <button type="button" id="run" title="Cmd+Enter">Run</button>
     </header>
@@ -24,6 +26,44 @@
     </main>
     <pre id="error" hidden></pre>
     <div id="keys" hidden></div>
+    <dialog id="start" aria-labelledby="start-title">
+      <h2 id="start-title">What do you want to build?</h2>
+      <div class="kinds">
+        <button type="button" data-kind="synth"><b>Synth</b><span>Plays the notes you send it</span></button>
+        <button type="button" data-kind="effect"><b>Audio effect</b><span>Changes the sound going through it</span></button>
+        <button type="button" data-kind="midi"><b>MIDI effect</b><span>Turns the notes you play into others</span></button>
+      </div>
+      <p id="start-note"></p>
+      <form method="dialog"><button type="submit" id="start-cancel">Cancel</button></form>
+    </dialog>
+    <dialog id="publish" aria-labelledby="publish-title">
+      <h2 id="publish-title">Publish</h2>
+      <p>Your code becomes a plugin of its own. These details are written into the code.</p>
+      <div class="fields">
+        <label>Name <input name="name" maxlength="60" /></label>
+        <label>Version <input name="version" maxlength="20" /></label>
+        <label>Author <input name="author" maxlength="60" /></label>
+        <label>Licence <input name="license" maxlength="64" placeholder="MIT, GPL-3.0, proprietary…" /></label>
+        <label class="wide">Description <input name="description" maxlength="500" /></label>
+      </div>
+      <p id="publish-licences" hidden></p>
+      <h3>Upload to Plugin Circuit</h3>
+      <p>
+        Everyone who can open <span id="publish-api"></span> can then load it. Uploading under the same name and author
+        again replaces your earlier version.
+      </p>
+      <div class="fields">
+        <label class="wide">Username <input name="user" maxlength="24" autocapitalize="off" autocorrect="off" /></label>
+      </div>
+      <label><input type="checkbox" name="rights" /> I made this, or I'm allowed to publish it</label>
+      <div class="actions">
+        <span id="publish-message" role="status"></span>
+        <button type="button" id="publish-open" hidden>Open its page</button>
+        <form method="dialog"><button type="submit">Close</button></form>
+        <button type="button" data-publish="export">Save as file…</button>
+        <button type="button" data-publish="upload" class="primary">Upload</button>
+      </div>
+    </dialog>
     <dialog id="connect" aria-labelledby="connect-title">
       <h2 id="connect-title">Connect an AI agent</h2>
       <p>

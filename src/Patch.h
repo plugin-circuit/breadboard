@@ -12,6 +12,9 @@
 
 namespace breadboard {
 
+// What a patch is, as its compiled descriptor says
+enum class Kind : uint8_t { Synth, Effect, Midi };
+
 struct Control {
 	clap_id id = 0;
 	std::string name, group;
@@ -25,6 +28,7 @@ struct Control {
 
 struct Patch {
 	uint64_t generation = 0;
+	Kind kind = Kind::Synth;
 	std::string source, name;
 	std::vector<uint8_t> module;
 	std::unique_ptr<plugincircuit::InnerPlugin> inner;

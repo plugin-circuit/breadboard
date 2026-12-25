@@ -1,11 +1,12 @@
 // Runs the Faust compiler off the page's thread. Faust itself is loaded at runtime from /faust/ (never bundled), so
 // it can be replaced: see faust/NOTICE.txt.
 import type * as FaustWasm from "@grame/faustwasm"
-import { type Adapter, compile } from "./compile"
+import { type Adapter, type Bundle, bundle, type Compiled, compile } from "./compile"
 
-export type CompileRequest = { id: number; source: string }
+export type CompileRequest = { id: number; source: string; bundleAs?: string } // bundleAs: a plugin id
 export type CompileReply =
-  | { id: number; ok: true; module: Uint8Array<ArrayBuffer>; name: string; instrument: boolean; ms: number }
+  | ({ id: number; ok: true; ms: number } & Compiled)
+  | ({ id: number; ok: true } & Bundle)
   | { id: number; ok: false; error: string }
 
 // faustwasm looks for `window` to tell a browser from Node
@@ -35,14 +36,24 @@ ready.catch(() => {}) // reported by the first request
 const post = (reply: CompileReply, transfer: Transferable[] = []) =>
   (self as unknown as Worker).postMessage(reply, transfer)
 
-self.onmessage = async ({ data }: MessageEvent<CompileRequest>) => {
-  const { id, source } = data
+async function answer({ id, source, bundleAs }: CompileRequest) {
   try {
     const { faust, adapter, compiler } = await ready
     const t0 = performance.now()
+    if (bundleAs !== undefined) {
+      const result = await bundle(faust, compiler, adapter, source, bundleAs)
+      post({ id, ok: true, ...result }, [result.bundle.buffer])
+      return
+    }
     const result = await compile(faust, compiler, adapter, source)
     post({ id, ok: true, ...result, ms: performance.now() - t0 }, [result.module.buffer])
   } catch (e) {
     post({ id, ok: false, error: e instanceof Error ? e.message : String(e) })
   }
+}
+
+// one at a time: there is one compiler
+let last = Promise.resolve()
+self.onmessage = ({ data }: MessageEvent<CompileRequest>) => {
+  last = last.then(() => answer(data))
 }

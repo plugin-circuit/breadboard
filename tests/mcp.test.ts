@@ -61,7 +61,8 @@ assert.ok((await call("get_code", { instance: "../../etc/passwd" })).failed)
 
 // read, write, hear
 const [open] = JSON.parse((await call("list_instances")).texts[0] ?? "")
-assert.equal(open.kind, "instrument")
+assert.equal(open.kind, "synth")
+assert.deepEqual(open.accepts, ["synth"])
 const at = { instance: open.instance }
 const first = await call("get_code", at)
 const version = JSON.parse(first.texts[0] ?? "").version

@@ -3,7 +3,11 @@
 // compiler. Main thread only.
 #include <clap/clap.h>
 
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace breadboard {
 
@@ -17,6 +21,12 @@ public:
 	virtual bool setParent(const clap_window *window) = 0;
 	virtual void setSize(uint32_t w, uint32_t h) = 0;
 	virtual void setVisible(bool visible) = 0;
+
+	// Asks where to save. `done` gets an error, or the path, or neither when the user cancelled; not called once the
+	// window is gone.
+	using Saved = std::function<void(const std::string &error, const std::string &path)>;
+	virtual void saveFile(const std::string &name, std::vector<uint8_t> data, Saved done) = 0;
+	virtual void openInBrowser(const std::string &url) = 0;
 
 	static constexpr uint32_t kWidth = 980, kHeight = 640, kMinWidth = 640, kMinHeight = 400;
 	uint32_t width = kWidth, height = kHeight;

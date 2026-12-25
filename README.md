@@ -1,6 +1,6 @@
 # Plugin Circuit Breadboard
 
-Write an instrument or effect in [Faust](https://faust.grame.fr) inside the DAW and hear it on the track while you type.
+Write a synth, audio effect or MIDI effect in [Faust](https://faust.grame.fr) inside the DAW and hear it on the track while you type.
 Prototype, macOS only. Licensed under the [GNU AGPL, version 3](LICENSE).
 The examples a patch starts from are under [MIT-0](ui/examples/LICENSE): what you make from them is yours.
 
@@ -12,12 +12,33 @@ its `plugincircuit-core` hosts the compiled patches.
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-ctest --test-dir build -L breadboard     # "gui" tests open a window
+ctest --test-dir build -L breadboard -j4 # silent; "gui" tests need a logged-in session, but show no window
 (cd ui && bun run check)
 ```
 
-`build/plugins` holds `Breadboard.clap`, `.vst3`, `.component` (each with the instrument and the effect) and the
-standalones `Breadboard.app` and `Breadboard FX.app`.
+`build/plugins` holds `Breadboard.clap`, `.vst3`, `.component` (each holds Breadboard, Breadboard FX and Breadboard MIDI)
+and the standalone `Breadboard.app`.
+
+## Synth, audio effect, MIDI effect
+
+The window first asks what to build and starts from an example. What a patch is follows from its code (`src/Patch.h`).
+
+- **The app** runs all three in one window. A built-in test sound (`src/Preview.h`) plays the notes a MIDI effect sends
+  and feeds an audio effect when you play keys. It has no audio input and no MIDI output, and its song always runs at
+  120 BPM.
+- **In a DAW** the track decides what a plugin may be, so there is one plugin for each kind in the same bundle.
+
+## Publish
+
+"Publish" makes the patch a WCLAP of its own (`ui/src/publish.ts`): saved as `<Name>.wclap.tar.gz`, or uploaded to Plugin
+Circuit (`POST /v1/uploads`, see the website repo's `docs/API.md`).
+
+- Name, author, version, description and licence are written into the code as `declare` lines.
+- The plugin's id is `breadboard.<author>.<name>`: the same name and author again is a new version of the same plugin.
+- `LICENSE` in the bundle holds the notices of the Faust libraries and the adapter. The dialog lists library licences
+  that may set terms for the plugin.
+- The address is `PLUGINCIRCUIT_API`, by default the local website server `http://127.0.0.1:7790`. Like the website, it
+  has no real accounts yet: the username isn't checked.
 
 ## How it works
 
@@ -36,7 +57,7 @@ standalones `Breadboard.app` and `Breadboard FX.app`.
 ## Agents (MCP)
 
 Any AI agent on the same Mac that speaks [MCP](https://modelcontextprotocol.io) over stdio can work on the patch in an
-open Breadboard window. "Connect an agent" in the window shows the command and a JSON config to paste. The command is
+open Breadboard window. "Agents" in the window shows the command and a JSON config to paste. The command is
 `breadboard-mcp`, in `Contents/MacOS` of every bundle.
 
 | Tool | |
@@ -44,7 +65,7 @@ open Breadboard window. "Connect an agent" in the window shows the command and a
 | `list_instances` | the open windows, across all DAWs and the app |
 | `get_code`, `set_code` | read the program; replace, compile and play it, or get the compiler's error |
 | `set_control` | turn a control |
-| `listen` | play notes and measure the output: level, clipping, strongest frequencies |
+| `listen` | play notes and measure the output: level, clipping, strongest frequencies, the notes a MIDI effect sent |
 | `faust_docs` | search the Faust libraries' documentation |
 
 - `set_code` needs the version `get_code` returned, so an agent can't overwrite what the user typed since. Cmd+Z undoes

@@ -47,6 +47,13 @@ choc::value::Value analyse(const Recording &r, double sampleRate) {
 	}
 	auto out = choc::value::createObject({});
 	out.addMember("seconds", round1(double(n) / sampleRate));
+	if (r.noteCount || !r.audio)
+		out.addMember("notesSent", choc::value::createArray(uint32_t(r.noteCount), [&](uint32_t i) {
+			              const auto &note = r.notes[i];
+			              return choc::value::createObject({}, "seconds", std::round(double(note.at) / sampleRate * 1000) / 1000, "key", int32_t(note.key),
+			                                               "velocity", std::round(note.velocity * 100) / 100.0);
+		              }));
+	if (!r.audio) return out;
 	out.addMember("silent", peak < 1e-4);
 	out.addMember("clips", peak >= 1.0);
 	out.addMember("peakDb", decibels(peak));

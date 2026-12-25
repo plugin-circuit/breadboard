@@ -32,11 +32,16 @@ const char *const kInstructions =
 	"try again. Then use listen to check that it isn't silent, clipping or at the wrong pitch. The user hears every change at "
 	"once: keep levels moderate and feedback below 1. Look up library functions with faust_docs instead of guessing. "
 	"Instruments: declare options \"[nvoices:8]\"; and use controls named freq, gain and gate. Other sliders become DAW "
-	"parameters; keep their names so automation survives.";
+	"parameters; keep their names so automation survives. MIDI effects make no sound: they read held keys from checkboxes "
+	"labelled [midi:key N], follow the song through [midi:start][midi:stop] and [midi:songpos] (sixteenths; it only advances if "
+	"the program also uses a checkbox labelled [midi:clock]), and play notes with "
+	"bargraphs labelled [midi:keyon N] whose value is the velocity, 0 to end the note; mark both [hidden:1]. In the app the notes "
+	"play a test sound, and audio effects hear that sound when notes are played. Each window says in `accepts` which kinds "
+	"(synth, effect, midi) it can run.";
 
 // The tools, as tools/list returns them
 const char *const kTools = R"json([
-{"name":"list_instances","title":"List open Breadboards","description":"Lists the open Breadboard windows: instance id, instrument or effect, host app, the running patch and its controls.",
+{"name":"list_instances","title":"List open Breadboards","description":"Lists the open Breadboard windows: instance id, kind of patch (synth, effect or midi) and the kinds it accepts, host app, the running patch and its controls.",
  "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
 {"name":"get_code","title":"Read the Faust code","description":"Returns the Faust code in the editor, its version (needed by set_code), and the running patch's controls.",
  "inputSchema":{"type":"object","properties":{"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
@@ -44,7 +49,7 @@ const char *const kTools = R"json([
  "inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"The complete Faust program"},"version":{"type":"string","description":"The version returned by get_code or the last set_code"},"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"required":["code","version"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}},
 {"name":"set_control","title":"Turn a control","description":"Sets one of the running patch's controls, as if the user turned it.",
  "inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The control's name, from get_code"},"value":{"type":"number","description":"In the control's own range"},"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"required":["name","value"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
-{"name":"listen","title":"Measure the sound","description":"Records the plugin's live output and measures it: peak and RMS level, clipping, DC offset, spectral centroid and the strongest frequencies. For an instrument pass MIDI notes to play meanwhile (the user hears them). An effect is measured on whatever the host plays into it.",
+{"name":"listen","title":"Measure the sound","description":"Records the plugin's live output and measures it: peak and RMS level, clipping, DC offset, spectral centroid and the strongest frequencies. Pass MIDI notes to play meanwhile (the user hears them): a synth plays them, a MIDI effect turns them into the notes listed in notesSent, and in the app an audio effect hears them as a test sound. In a DAW an audio effect is measured on whatever the host plays into it.",
  "inputSchema":{"type":"object","properties":{"seconds":{"type":"number","minimum":0.2,"maximum":10,"default":1},"notes":{"type":"array","items":{"type":"integer","minimum":0,"maximum":127},"maxItems":16,"description":"MIDI note numbers, 60 is middle C (261.6 Hz)"},"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
 {"name":"faust_docs","title":"Search the Faust libraries","description":"Searches the documentation of the Faust standard libraries Breadboard compiles with. Use a function name (moog_vcf, os.sawtooth) or words (stereo reverb).",
  "inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}

@@ -1,4 +1,6 @@
 // The plugin side of the page (src/Editor_mac.mm binds `breadboardRequest`).
+import type { Kind } from "./compile"
+
 export type Control = {
   id: number
   name: string
@@ -10,15 +12,20 @@ export type Control = {
   slot: number // the DAW parameter it is on, -1 for none
 }
 export type AgentRequest = { command: "get" } | { command: "set"; code: string; version: string }
-export type AgentReply = { code?: string; version?: string; error?: string }
+export type AgentReply = { code?: string; version?: string; error?: string; warning?: string }
 export type Hello = {
   helper: string
-  instrument: boolean
+  home: Kind // the plugin the DAW inserted
+  app: boolean // the app takes every kind
+  firstTime: boolean // the window opens for the first time
   source: string
   compiled: string
   revision: number
   version: string
+  api: string // Plugin Circuit's address
+  publisher: { author?: string; user?: string }
 }
+export type Published = { error: string; path?: string; url?: string }
 export type Poll = {
   generation: number
   revision: number
@@ -31,6 +38,7 @@ export type Poll = {
   controls?: Control[] // when `generation` changed
   agent?: AgentRequest // an AI agent wants the code, or to change it
   source?: string // when `revision` changed
+  published?: Published // an export or upload is over
 }
 export type Phase = "begin" | "update" | "end"
 
@@ -50,6 +58,11 @@ export const host = {
   edit: (generation: number, index: number, value: number, phase: Phase) =>
     request<void>("edit", { generation, index, value, phase }),
   agentReply: (reply: AgentReply) => request<void>("agentReply", reply),
+  publish: (
+    how: "export" | "upload",
+    what: { author: string; user: string; bundle: string; fileName: string; meta: string },
+  ) => request<void>(how, what),
+  openPublished: () => request<void>("openPublished"),
   note: (key: number, velocity: number, on: boolean) => request<void>("note", { key, velocity, on }),
 }
 

@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // macOS calls this for every allocation in the process: how we see one on the audio thread
@@ -71,6 +72,13 @@ struct TestHost {
 	std::vector<clap_event_param_value> values;
 	std::vector<float> recorded;
 	std::atomic<float> input{0};
+	std::atomic<bool> playing{false}; // the song runs, at 120 BPM
+	struct Sent {
+		size_t at; // in samples since start()
+		int key;
+		bool on;
+	};
+	std::vector<Sent> sent; // notes the plugin sent, under `mutex`
 
 	static const clap_plugin_entry *entry(const std::string &bundle) {
 		static const clap_plugin_entry *loaded = [&] {
@@ -83,17 +91,19 @@ struct TestHost {
 		return loaded;
 	}
 
-	TestHost(const std::string &bundle, bool synth) {
+	const std::string kind; // synth, fx or midi, or app: the synth as the standalone app runs it
+	TestHost(const std::string &bundle, const std::string &kindOfPlugin) : kind(kindOfPlugin) {
+		const bool app = kind == "app";
 		static constexpr clap_host_params hostParams = {
 			.rescan = [](const clap_host *h, clap_param_rescan_flags) { ++of(h).rescans; },
 			.clear = [](const clap_host *, clap_id, clap_param_clear_flags) {},
 			.request_flush = [](const clap_host *) {},
 		};
-		host = {CLAP_VERSION_INIT, this, "test", "test", "", "1",
+		host = {CLAP_VERSION_INIT, this, app ? "CLAP-Wrapper-As-Standalone" : "test", "test", "", "1",
 		        [](const clap_host *, const char *id) -> const void * { return !std::strcmp(id, CLAP_EXT_PARAMS) ? &hostParams : nullptr; },
 		        [](const clap_host *) {}, [](const clap_host *) {}, [](const clap_host *h) { of(h).callback = true; }};
 		auto *factory = (const clap_plugin_factory *)entry(bundle)->get_factory(CLAP_PLUGIN_FACTORY_ID);
-		plugin = factory->create_plugin(factory, &host, synth ? "studio.plugincircuit.breadboard.synth" : "studio.plugincircuit.breadboard.fx");
+		plugin = factory->create_plugin(factory, &host, ("studio.plugincircuit.breadboard." + (app ? "synth" : kind)).c_str());
 		CHECK(plugin && plugin->init(plugin));
 		state = (const clap_plugin_state *)plugin->get_extension(plugin, CLAP_EXT_STATE);
 		params = (const clap_plugin_params *)plugin->get_extension(plugin, CLAP_EXT_PARAMS);
@@ -123,6 +133,9 @@ struct TestHost {
 		std::vector<clap_event_note> n;
 		std::vector<clap_event_param_value> v;
 		std::vector<const clap_event_header *> events;
+		std::vector<Sent> s;
+		s.reserve(1024);
+		size_t position = 0;
 		n.reserve(64), v.reserve(64), events.reserve(128);
 		plugin->start_processing(plugin);
 		while (run) {
@@ -140,19 +153,36 @@ struct TestHost {
 			const clap_input_events inEvents{&events,
 			                                 [](const clap_input_events *l) { return uint32_t(((decltype(events) *)l->ctx)->size()); },
 			                                 [](const clap_input_events *l, uint32_t i) { return (*(decltype(events) *)l->ctx)[i]; }};
-			const clap_output_events outEvents{this, [](const clap_output_events *l, const clap_event_header *h) {
-				                                   auto *self = (TestHost *)l->ctx;
+			s.clear();
+			struct Out {
+				TestHost *self;
+				std::vector<Sent> &sent;
+				size_t position;
+			} outContext{this, s, position};
+			const clap_output_events outEvents{&outContext, [](const clap_output_events *l, const clap_event_header *h) {
+				                                   auto &o = *(Out *)l->ctx;
+				                                   auto *self = o.self;
+				                                   if ((h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF) && o.sent.size() < 1024)
+					                                   o.sent.push_back({o.position + h->time, ((const clap_event_note *)h)->key, h->type == CLAP_EVENT_NOTE_ON});
 				                                   if (h->type == CLAP_EVENT_PARAM_VALUE) ++self->valuesOut;
 				                                   if (h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN) ++self->gestures;
 				                                   return true;
 			                                   }};
-			const bool synth = !std::strcmp(plugin->desc->id, "studio.plugincircuit.breadboard.synth");
-			clap_process p{-1, kFrames, nullptr, synth ? nullptr : &inBuffer, &outBuffer, synth ? 0u : 1u, 1, &inEvents, &outEvents};
+			const bool fx = kind == "fx", midi = kind == "midi";
+			clap_event_transport transport{};
+			transport.header = {sizeof(transport), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
+			transport.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_IS_PLAYING;
+			transport.tempo = 120;
+			transport.song_pos_beats = clap_beattime(double(position) / kRate * 2 * CLAP_BEATTIME_FACTOR);
+			if (midi) std::memset(out, 0, sizeof(out));
+			clap_process p{-1, kFrames, playing ? &transport : nullptr, fx ? &inBuffer : nullptr, midi ? nullptr : &outBuffer, fx ? 1u : 0u, midi ? 0u : 1u, &inEvents, &outEvents};
 			processing[number] = pthread_self();
 			plugin->process(plugin, &p);
 			processing[number] = nullptr;
 			{
 				std::lock_guard lock(mutex);
+				sent.insert(sent.end(), s.begin(), s.end());
+				position += kFrames;
 				if (recorded.size() + kFrames <= recorded.capacity()) recorded.insert(recorded.end(), out[0], out[0] + kFrames);
 			}
 			std::this_thread::sleep_for(std::chrono::microseconds(200));
@@ -188,6 +218,10 @@ struct TestHost {
 	std::vector<float> since(size_t from) {
 		std::lock_guard lock(mutex);
 		return {recorded.begin() + long(from), recorded.end()};
+	}
+	std::vector<Sent> takeSent() {
+		std::lock_guard lock(mutex);
+		return std::exchange(sent, {});
 	}
 	void note(int key, bool on) {
 		clap_event_note e{};

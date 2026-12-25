@@ -2,13 +2,17 @@ import { indentWithTab } from "@codemirror/commands"
 import { EditorState, StateEffect, StateField } from "@codemirror/state"
 import { Decoration, type DecorationSet, EditorView, keymap } from "@codemirror/view"
 import { basicSetup } from "codemirror"
+import arp from "../examples/arp.dsp" with { type: "text" }
+import chord from "../examples/chord.dsp" with { type: "text" }
 import echo from "../examples/echo.dsp" with { type: "text" }
 import ladder from "../examples/ladder.dsp" with { type: "text" }
 import pluck from "../examples/pluck.dsp" with { type: "text" }
 import tremolo from "../examples/tremolo.dsp" with { type: "text" }
+import type { Bundle, Kind } from "./compile"
 import type { CompileReply, CompileRequest } from "./compiler.worker"
 import { faust } from "./faust-language"
 import { type AgentRequest, base64, type Control, host, type Phase } from "./host"
+import { declared, setUpPublishing } from "./publish"
 
 const byId = <T extends HTMLElement>(id: string) => {
   const element = document.getElementById(id)
@@ -19,9 +23,11 @@ const statusLine = byId("status")
 const errorBox = byId<HTMLPreElement>("error")
 const auto = byId<HTMLInputElement>("auto")
 const controlsBox = byId("controls")
+const startDialog = byId<HTMLDialogElement>("start")
 
 function say(text: string, kind: "" | "ok" | "error" = "") {
   statusLine.textContent = text
+  statusLine.title = text
   statusLine.dataset.kind = kind
 }
 function showError(text: string) {
@@ -114,6 +120,7 @@ async function serve(request: AgentRequest) {
   if (request.command === "get") return host.agentReply(state())
   if (request.version !== versionOf(source()))
     return host.agentReply({ error: "The code has changed since you read it. Read it again, then make your change." })
+  startDialog.close()
   setSource(request.code) // Cmd+Z brings the old code back
   void host.draft(request.code)
   const outcome = new Promise<string>((resolve) => {
@@ -124,7 +131,11 @@ async function serve(request: AgentRequest) {
   say("An agent changed the code…")
   const error = await outcome
   if (!error) say("An agent changed the code (Cmd+Z undoes it)", "ok")
-  return host.agentReply(error ? { error, version: versionOf(source()) } : { version: versionOf(source()) })
+  return host.agentReply(
+    error
+      ? { error, version: versionOf(source()) }
+      : { version: versionOf(source()), ...(misplaced && { warning: misplaced }) },
+  )
 }
 
 // --- compiling --------------------------------------------------------------------------------------------------
@@ -134,6 +145,14 @@ let latest = 0
 let busy = false
 let queued = false
 let compiling = ""
+let licences: string[] = []
+let misplaced = "" // why the patch can't do its work in this plugin
+const bundles = new Map<number, { resolve: (bundle: Bundle) => void; reject: (error: Error) => void }>()
+
+function bundle(text: string, id: string): Promise<Bundle> {
+  worker.postMessage({ id: ++latest, source: text, bundleAs: id } satisfies CompileRequest)
+  return new Promise((resolve, reject) => bundles.set(latest, { resolve, reject }))
+}
 
 function run() {
   clearTimeout(typing)
@@ -148,13 +167,21 @@ function run() {
 }
 
 worker.onmessage = async ({ data }: MessageEvent<CompileReply>) => {
+  const waiting = bundles.get(data.id)
+  if (waiting) {
+    bundles.delete(data.id)
+    if (!data.ok) waiting.reject(new Error(data.error))
+    else if ("bundle" in data) waiting.resolve(data)
+    return
+  }
   busy = false
   if (queued) {
     queued = false
     run()
     return
   }
-  if (!data.ok) {
+  if (!data.ok || "bundle" in data) {
+    if (data.ok) return
     showError(data.error)
     finish(data.error)
     const line = /:\s*(\d+)\s*:\s*ERROR/.exec(data.error)
@@ -163,12 +190,17 @@ worker.onmessage = async ({ data }: MessageEvent<CompileReply>) => {
   }
   showError("")
   editor.dispatch({ effects: markLine.of(null) })
-  say(`Compiled in ${Math.round(data.ms)} ms`, "ok")
+  licences = data.licences
+  misplaced = whyMisplaced(data.kind, data.voices)
+  if (misplaced) say(misplaced, "error")
+  else say(`Compiled in ${Math.round(data.ms)} ms${hello.app ? HINTS[data.kind] : ""}`, "ok")
   await host.load(compiling, data.name, base64(data.module))
   if (!busy) loaded = true
 }
 worker.onerror = (event) => {
   busy = false
+  for (const { reject } of bundles.values()) reject(new Error("The Faust compiler didn't start"))
+  bundles.clear()
   finish("The Faust compiler didn't start")
   showError(`The Faust compiler didn't start: ${event.message || "unknown error"}`)
 }
@@ -238,10 +270,12 @@ async function poll() {
   try {
     const asked = loaded
     const state = await host.poll(generation, revision)
+    if (state.published) published(state.published)
     if (state.agent) void serve(state.agent)
     if (state.source !== undefined) {
       revision = state.revision // the DAW loaded another state
       setSource(state.source)
+      if (state.source) startDialog.close()
       say("Restored with the project", "ok")
     }
     if (state.controls) {
@@ -322,23 +356,89 @@ function showKeyboard() {
 
 // --- start ------------------------------------------------------------------------------------------------------
 
+const PLUGINS: Record<Kind, string> = { synth: "Breadboard", effect: "Breadboard FX", midi: "Breadboard MIDI" }
+const KINDS: Record<Kind, string> = { synth: "a synth", effect: "an audio effect", midi: "a MIDI effect" }
+const HINTS: Record<Kind, string> = {
+  synth: "",
+  effect: ". Play the keys to send it a test sound",
+  midi: ". What it plays goes to a test sound",
+}
+// the first of each kind is what a new patch starts from
+const EXAMPLES: Record<Kind, Record<string, string>> = {
+  synth: { "Ladder Synth": ladder, Pluck: pluck },
+  effect: { "Dub Echo": echo, Tremolo: tremolo },
+  midi: { Arp: arp, Chord: chord },
+}
+const isKind = (text: string | undefined): text is Kind => text !== undefined && text in KINDS
+
 const hello = await host.hello()
 revision = hello.revision
-const examples: Record<string, string> = hello.instrument
-  ? { "Ladder Synth": ladder, Pluck: pluck }
-  : { "Dub Echo": echo, Tremolo: tremolo }
-const menu = byId<HTMLSelectElement>("examples")
-menu.append(new Option("Examples", ""), ...Object.keys(examples).map((name) => new Option(name)))
-menu.addEventListener("change", () => {
-  const text = examples[menu.value]
-  menu.value = ""
-  if (text === undefined) return
+
+function whyMisplaced(kind: Kind, voices: number): string {
+  if (hello.app || kind === hello.home) return ""
+  if (hello.home === "effect" && kind === "synth" && !voices) return "" // a plain generator sounds there too
+  return `This code is ${KINDS[kind]}: load ${PLUGINS[kind]} in the DAW to use it`
+}
+
+function begin(text: string) {
   setSource(text) // Cmd+Z brings the old code back
   void host.draft(text)
   run()
+}
+
+const menu = byId<HTMLSelectElement>("examples")
+menu.append(new Option("Examples", ""))
+for (const [kind, examples] of Object.entries(EXAMPLES)) {
+  if (!isKind(kind) || (!hello.app && kind !== hello.home)) continue
+  const group = document.createElement("optgroup")
+  group.label = { synth: "Synths", effect: "Audio effects", midi: "MIDI effects" }[kind]
+  group.append(...Object.keys(examples).map((name) => new Option(name)))
+  menu.append(group)
+}
+menu.addEventListener("change", () => {
+  const text = Object.assign({}, ...Object.values(EXAMPLES))[menu.value] as string | undefined
+  menu.value = ""
+  if (text !== undefined) begin(text)
 })
 byId("run").addEventListener("click", run)
-if (hello.instrument) showKeyboard()
+if (hello.app || hello.home !== "effect") showKeyboard()
+byId("meter").hidden = !hello.app && hello.home === "midi" // it makes no sound
+
+for (const button of startDialog.querySelectorAll<HTMLButtonElement>("[data-kind]")) {
+  const kind = button.dataset.kind
+  if (!isKind(kind)) continue
+  button.disabled = !hello.app && kind !== hello.home
+  button.addEventListener("click", () => {
+    startDialog.close()
+    begin(Object.values(EXAMPLES[kind])[0] ?? "")
+  })
+}
+const others = (Object.keys(PLUGINS) as Kind[]).filter((kind) => kind !== hello.home)
+byId("start-note").textContent = hello.app
+  ? ""
+  : `This is ${PLUGINS[hello.home]}. In a DAW, ${others.map((kind) => `${KINDS[kind]} needs ${PLUGINS[kind]}`).join(" and ")}.`
+startDialog.addEventListener("cancel", (event) => {
+  if (!source()) event.preventDefault() // nothing to go back to
+})
+byId("start-note").hidden = hello.app
+function askKind(back: string) {
+  byId("start-cancel").hidden = !source()
+  byId("start-cancel").textContent = back
+  startDialog.showModal()
+}
+byId("new").addEventListener("click", () => askKind("Cancel"))
+
+const published = setUpPublishing(hello, {
+  source,
+  setSource: (text) => {
+    setSource(text)
+    void host.draft(text)
+    run()
+  },
+  licences: () => licences,
+  bundle,
+  hash: versionOf,
+})
 
 const dialog = byId<HTMLDialogElement>("connect")
 byId("helper").textContent = hello.helper
@@ -351,7 +451,11 @@ for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-copy]"))
     button.textContent = "Copied"
   })
 
-setSource(hello.source || (hello.instrument ? ladder : echo))
-if (source() !== hello.compiled) run()
+setSource(hello.source)
+// the app opens with the last patch and asks each time; a DAW project just goes on
+if (!hello.source || (hello.app && hello.firstTime))
+  askKind(`Continue with ${declared(source(), "name") || "the last patch"}`)
+if (!hello.source) say("")
+else if (source() !== hello.compiled) run()
 else say("Restored with the project", "ok")
 void poll()

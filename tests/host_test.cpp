@@ -3,6 +3,7 @@
 #include "State.h"
 #include "TestHost.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iterator>
@@ -37,7 +38,7 @@ int main(int argc, char **argv) {
 	const auto a = patch("tone-a"), b = patch("tone-b");
 
 	{
-		TestHost h(bundle, true);
+		TestHost h(bundle, "synth");
 		h.start();
 		h.note(69, true);
 		CHECK(peak(h.record(4800)) == 0, "silent without a patch");
@@ -80,7 +81,7 @@ int main(int argc, char **argv) {
 		CHECK(!h.load({1, 2, 3}));
 
 		// a project reopens as it was
-		TestHost other(bundle, true);
+		TestHost other(bundle, "synth");
 		CHECK(other.load(saved));
 		double value = 0;
 		CHECK(other.params->get_value(other.plugin, clap_id(level), &value) && std::abs(value - 0.2) < 1e-6, "%f", value);
@@ -105,7 +106,7 @@ int main(int argc, char **argv) {
 		CHECK(peak(other.record(4800)) > 0.4);
 	}
 	{
-		TestHost h(bundle, false);
+		TestHost h(bundle, "fx");
 		h.input = 0.5f;
 		h.start();
 		h.record(256);
@@ -116,6 +117,95 @@ int main(int argc, char **argv) {
 		CHECK(h.load(patch("blow-up")));
 		h.record(9600);
 		CHECK(peak(h.record(9600)) <= 2.0f, "runaway feedback is held");
+	}
+	auto keys = [](const std::vector<TestHost::Sent> &sent, bool on) {
+		std::vector<int> out;
+		for (const auto &n : sent)
+			if (n.on == on) out.push_back(n.key);
+		std::sort(out.begin(), out.end());
+		return out;
+	};
+	using Keys = std::vector<int>;
+	{
+		// a MIDI effect in a DAW: notes in, notes out, no audio
+		TestHost h(bundle, "midi");
+		auto *audio = (const clap_plugin_audio_ports *)h.plugin->get_extension(h.plugin, CLAP_EXT_AUDIO_PORTS);
+		auto *ports = (const clap_plugin_note_ports *)h.plugin->get_extension(h.plugin, CLAP_EXT_NOTE_PORTS);
+		CHECK(audio->count(h.plugin, true) == 0 && audio->count(h.plugin, false) == 0);
+		CHECK(ports->count(h.plugin, true) == 1 && ports->count(h.plugin, false) == 1);
+		h.start();
+		h.note(50, true);
+		h.record(1024);
+		CHECK(keys(h.takeSent(), true) == Keys{50}, "passes through without a patch");
+		h.note(50, false);
+		h.record(1024);
+		CHECK(keys(h.takeSent(), false) == Keys{50});
+
+		CHECK(h.load(patch("chord")));
+		h.record(4800);
+		h.takeSent();
+		h.note(60, true);
+		h.record(4800);
+		CHECK((keys(h.takeSent(), true) == Keys{60, 64, 67}));
+		h.note(60, false);
+		h.record(4800);
+		CHECK((keys(h.takeSent(), false) == Keys{60, 64, 67}));
+
+		// swapped while a chord sounds: its notes end, the held key plays in the new patch
+		h.note(48, true);
+		h.record(4800);
+		h.takeSent();
+		h.playing = true;
+		CHECK(h.load(patch("arp")));
+		h.note(55, true);
+		h.record(48000);
+		const auto sent = h.takeSent();
+		const auto ends = keys(sent, false);
+		for (int key : {48, 52, 55}) CHECK(std::count(ends.begin(), ends.end(), key) > 0, "%d hangs", key);
+		std::vector<TestHost::Sent> steps;
+		for (const auto &n : sent)
+			if (n.on) steps.push_back(n);
+		CHECK(steps.size() >= 7, "%zu steps", steps.size());
+		for (size_t i = steps.size() - 5; i < steps.size(); ++i) {
+			CHECK(steps[i].key != steps[i - 1].key && (steps[i].key == 48 || steps[i].key == 55), "key %d", steps[i].key);
+			CHECK(std::abs(double(steps[i].at - steps[i - 1].at) - 6000) <= 2 * 64, "step of %zu samples", steps[i].at - steps[i - 1].at);
+		}
+	}
+	{
+		// the app: all kinds in one window, no transport from the host
+		TestHost h(bundle, "app");
+		h.start();
+		CHECK(h.load(patch("chord")));
+		h.record(4800);
+		CHECK(peak(h.record(4800)) == 0);
+		h.note(57, true);
+		h.record(2400);
+		CHECK(peak(h.record(9600)) > 0.05, "the chord plays the test sound");
+		CHECK(h.takeSent().empty(), "the app has no MIDI output");
+
+		CHECK(h.load(patch("gain-fx"))); // the key is still down: now it feeds the effect
+		h.record(9600);
+		auto x = h.record(24000);
+		CHECK(peak(x) > 0.02 && std::abs(frequency(x) - 220) < 5, "peak %f, %f Hz", peak(x), frequency(x));
+		h.note(57, false);
+		h.record(48000);
+		CHECK(peak(h.record(4800)) < 1e-3, "the key ends the test sound");
+
+		CHECK(h.load(a));
+		h.record(9600);
+		h.note(69, true);
+		h.record(4800);
+		CHECK(std::abs(frequency(h.record(24000)) - 440) < 5, "and a synth");
+		h.note(69, false);
+
+		CHECK(h.load(patch("arp")));
+		h.note(69, true);
+		h.record(9600);
+		x = h.record(48000);
+		int onsets = 0; // it is silent between the steps
+		auto loud = [&](size_t i) { return peak({x.begin() + long(i), x.begin() + long(i + 480)}) > 0.05f; };
+		for (size_t i = 480; i < x.size(); i += 480) onsets += loud(i) && !loud(i - 480);
+		CHECK(onsets >= 6 && onsets <= 10, "%d steps in a second", onsets);
 	}
 	checkAudioAllocations();
 	std::puts("ok");

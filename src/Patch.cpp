@@ -67,6 +67,11 @@ std::unique_ptr<Patch> Patch::build(std::shared_ptr<WclapModule> wclap, InnerHos
 		return nullptr;
 	}
 	auto patch = std::make_unique<Patch>();
+	auto is = [&](const char *feature) {
+		const auto &f = descriptors[0].features;
+		return std::find(f.begin(), f.end(), feature) != f.end();
+	};
+	patch->kind = is(CLAP_PLUGIN_FEATURE_NOTE_EFFECT) ? Kind::Midi : is(CLAP_PLUGIN_FEATURE_AUDIO_EFFECT) ? Kind::Effect : Kind::Synth;
 	patch->inner = InnerPlugin::create(std::move(wclap), descriptors[0].id, std::move(callbacks), error);
 	if (!patch->inner) return nullptr;
 

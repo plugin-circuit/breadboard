@@ -7,10 +7,16 @@
 //   pending_: main -> audio, the next patch. Main may take it back (a newer one arrived) until audio does.
 //   retired_: audio -> main, the patch that stopped playing. Audio swaps only while this is empty.
 // While the plugin isn't active there is no audio thread, and the main thread swaps `playing_` itself.
+//
+// In a DAW there is one plugin for each kind of patch, as a track fixes what it takes. The app runs all three in one
+// window (`app_`): a test sound (Preview.h) plays what a MIDI effect sends, and feeds an audio effect from the keys.
 #include "AgentServer.h"
 #include "Editor.h"
 #include "Listen.h"
+#include "Notes.h"
 #include "Patch.h"
+#include "Preview.h"
+#include "Upload.h"
 
 #include <choc/containers/choc_SingleReaderSingleWriterFIFO.h>
 #include <choc/containers/choc_Value.h>
@@ -23,9 +29,9 @@ namespace breadboard {
 
 class Plugin {
 public:
-	static const clap_plugin_descriptor synthDescriptor, fxDescriptor;
+	static const clap_plugin_descriptor descriptors[3]; // by Kind
 
-	Plugin(const clap_host *host, bool instrument);
+	Plugin(const clap_host *host, Kind home);
 	~Plugin();
 	const clap_plugin *clapPlugin() const { return &plugin_; }
 
@@ -56,6 +62,8 @@ private:
 	choc::value::Value describeInstance() const;
 	std::string agentControl(const choc::value::ValueView &args);
 	std::string startListening(const choc::value::ValueView &args);
+	std::string publish(const std::string &command, const choc::value::ValueView &args);
+	void finishUpload();
 	void push(uint8_t kind, uint64_t generation, uint32_t index, double value);
 
 	// ---- audio thread ----
@@ -66,13 +74,17 @@ private:
 	void flush(const clap_input_events *in, const clap_output_events *out); // or main thread while inactive
 	void takePending();
 	void collect(const clap_input_events *in, const clap_output_events *out, bool notes);
-	void trackNotes(const clap_event_header *h);
+	void sendNote(const clap_event_header *h);
+	const clap_event_transport *appTransport(uint32_t frames);
 
 	clap_plugin plugin_;
 	const clap_host *host_;
 	const clap_host_params *hostParams_ = nullptr;
 	const clap_host_state *hostState_ = nullptr;
-	const bool instrument_;
+	const Kind home_; // the plugin the DAW inserted
+	const bool app_;
+	bool hasAudioPort(bool input) const { return input ? home_ == Kind::Effect : home_ != Kind::Midi; }
+	bool hasNotePort(bool input) const { return input ? home_ != Kind::Effect : home_ == Kind::Midi; }
 	const std::thread::id mainThread_ = std::this_thread::get_id();
 	bool active_ = false;
 	double sampleRate_ = 48000;
@@ -85,6 +97,7 @@ private:
 	SlotMap slots_;
 	std::array<std::atomic<double>, kNumSlots> slotValues_{}; // normalized, also for parameters without a control
 	std::string draft_, error_;
+	bool opened_ = false; // the page was shown before
 	uint64_t revision_ = 1; // the DAW loaded a state: the page shows its code
 
 	// loading
@@ -110,7 +123,12 @@ private:
 	// audio thread
 	bool fadeIn_ = false;
 	bool swapNext_ = false; // the last block faded out for a waiting patch
-	std::array<std::array<float, 128>, 16> held_{}; // velocity of each sounding note: a new patch picks them up
+	NoteTable held_; // the keys that are down: a new patch picks them up
+	NoteTable sent_; // what a MIDI effect started and hasn't ended
+	Preview preview_;
+	std::vector<float> previewBuffer_; // allocated in activate()
+	clap_event_transport transport_{};
+	double beats_ = 0; // the app's song position
 	struct EventList {
 		std::vector<std::max_align_t> storage; // preallocated
 		std::vector<uint32_t> offsets;
@@ -133,7 +151,7 @@ private:
 	// a recording for an agent: main -> audio through listenIn_, back through listenOut_ when full
 	std::atomic<Recording *> listenIn_{nullptr}, listenOut_{nullptr};
 	Recording *recording_ = nullptr; // audio thread
-	void record(const clap_audio_buffer &out, uint32_t frames);
+	void record(const clap_audio_buffer *out, uint32_t frames);
 	struct Listening {
 		std::chrono::steady_clock::time_point release, giveUp;
 		std::vector<uint32_t> keys;
@@ -141,6 +159,9 @@ private:
 	std::optional<Listening> listening_; // main thread
 	bool recorderBusy_ = false;          // main thread: a recording is out
 
+	std::unique_ptr<Upload> upload_;
+	std::optional<choc::value::Value> published_; // how an export or upload went, for the page's next poll
+	std::string publishedUrl_;
 	std::unique_ptr<Editor> editor_;
 	std::unique_ptr<AgentServer> agent_;              // while the window is open: only the page can compile
 	std::optional<choc::value::Value> agentForPage_;  // the page's part of a request, fetched by its next poll

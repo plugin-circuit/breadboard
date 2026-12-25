@@ -1,4 +1,4 @@
-// The plugin factory: Breadboard (instrument) and Breadboard FX, plus clap-wrapper's VST3/AUv2 hints.
+// The plugin factory: Breadboard (instrument), Breadboard FX and Breadboard MIDI, plus clap-wrapper's VST3/AUv2 hints.
 #include "Plugin.h"
 
 #include <clapwrapper/auv2.h>
@@ -10,17 +10,20 @@ using breadboard::Plugin;
 
 namespace {
 
-const clap_plugin_descriptor *descriptors[] = {&Plugin::synthDescriptor, &Plugin::fxDescriptor};
+constexpr uint32_t kCount = 3;
+const struct {
+	const char *type, *subtype;
+} audioUnits[kCount] = {{"aumu", "BbSy"}, {"aufx", "BbFx"}, {"aumi", "BbMi"}};
 
 const clap_plugin_factory pluginFactory = {
-	.get_plugin_count = [](const clap_plugin_factory *) -> uint32_t { return 2; },
+	.get_plugin_count = [](const clap_plugin_factory *) -> uint32_t { return kCount; },
 	.get_plugin_descriptor = [](const clap_plugin_factory *, uint32_t i) -> const clap_plugin_descriptor * {
-		return i < 2 ? descriptors[i] : nullptr;
+		return i < kCount ? &Plugin::descriptors[i] : nullptr;
 	},
 	.create_plugin = [](const clap_plugin_factory *, const clap_host *host, const char *id) -> const clap_plugin * {
 		if (!clap_version_is_compatible(host->clap_version)) return nullptr;
-		for (int i = 0; i < 2; ++i)
-			if (!std::strcmp(id, descriptors[i]->id)) return (new Plugin(host, i == 0))->clapPlugin();
+		for (uint32_t i = 0; i < kCount; ++i)
+			if (!std::strcmp(id, Plugin::descriptors[i].id)) return (new Plugin(host, breadboard::Kind(i)))->clapPlugin();
 		return nullptr;
 	},
 };
@@ -29,9 +32,9 @@ const clap_plugin_factory_as_auv2 auv2Factory = {
 	.manufacturer_code = "Pcir",
 	.manufacturer_name = "Plugin Circuit",
 	.get_auv2_info = [](const clap_plugin_factory_as_auv2 *, uint32_t index, clap_plugin_info_as_auv2 *info) {
-		if (index >= 2) return false;
-		std::strncpy(info->au_type, index == 0 ? "aumu" : "aufx", 5);
-		std::strncpy(info->au_subt, index == 0 ? "BbSy" : "BbFx", 5);
+		if (index >= kCount) return false;
+		std::strncpy(info->au_type, audioUnits[index].type, 5);
+		std::strncpy(info->au_subt, audioUnits[index].subtype, 5);
 		return true;
 	},
 };

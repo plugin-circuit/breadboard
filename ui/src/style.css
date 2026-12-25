@@ -91,7 +91,8 @@ select {
   color: var(--c-text);
   font: inherit;
 }
-#run {
+#run,
+.primary {
   border-color: var(--c-accent);
   background: var(--c-accent);
   font-weight: 600;
@@ -156,6 +157,85 @@ aside {
   border-radius: 3px;
   background: linear-gradient(var(--c-danger), var(--c-ok) 25%);
   clip-path: inset(var(--off, 100%) 0 0 0);
+}
+button:disabled {
+  opacity: 0.45;
+}
+dialog h3 {
+  margin: 18px 0 0;
+  font-size: 13px;
+}
+dialog p {
+  color: var(--c-text-muted);
+}
+.kinds {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin: 16px 0;
+}
+.kinds button {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: auto;
+  padding: 16px 14px;
+  text-align: left;
+}
+.kinds button:hover:enabled {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+.kinds b {
+  font-size: 14px;
+}
+.kinds span {
+  color: var(--c-text-muted);
+}
+.fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+  margin: 12px 0;
+}
+.fields label {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.fields .wide {
+  grid-column: 1 / -1;
+}
+.fields input {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 8px;
+  background: var(--c-bg-sunken);
+  color: var(--c-text);
+  font: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#publish-licences,
+[data-kind="error"] {
+  color: var(--c-danger);
+}
+#publish-message[data-kind="ok"] {
+  color: var(--c-ok);
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+#publish-message {
+  flex: 1 1 100%;
+  min-height: 18px;
+  overflow-wrap: anywhere;
 }
 #error {
   flex: none;

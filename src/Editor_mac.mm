@@ -114,11 +114,31 @@ public:
 	}
 	void setVisible(bool visible) override { container.hidden = !visible; }
 
+	void saveFile(const std::string &name, std::vector<uint8_t> data, Saved done) override {
+		NSSavePanel *panel = [NSSavePanel savePanel];
+		panel.nameFieldStringValue = @(name.c_str());
+		NSData *contents = [NSData dataWithBytes:data.data() length:data.size()];
+		std::weak_ptr<bool> open = alive;
+		[panel beginWithCompletionHandler:^(NSModalResponse response) {
+			std::string problem, path;
+			if (response == NSModalResponseOK) {
+				NSError *error = nil;
+				if ([contents writeToURL:panel.URL options:NSDataWritingAtomic error:&error]) path = panel.URL.path.UTF8String;
+				else problem = error.localizedDescription.UTF8String;
+			}
+			if (!open.expired()) done(problem, path);
+		}];
+	}
+	void openInBrowser(const std::string &url) override {
+		if (NSURL *address = [NSURL URLWithString:@(url.c_str())]) [NSWorkspace.sharedWorkspace openURL:address];
+	}
+
 private:
 	Plugin &plugin;
 	std::unique_ptr<choc::ui::WebView> web;
 	BreadboardContainerView *container = nil;
 	choc::messageloop::Timer timer;
+	std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 };
 
 } // namespace

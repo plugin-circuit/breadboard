@@ -58,14 +58,16 @@ add_library(breadboard-impl STATIC
 	src/Listen.cpp
 	src/Patch.cpp
 	src/Plugin.cpp
+	src/Preview.cpp
 	src/State.cpp
-	src/Editor_mac.mm)
+	src/Editor_mac.mm
+	src/Upload_mac.mm)
 target_link_libraries(breadboard-impl PUBLIC plugincircuit-core clap
 	"-framework Cocoa" "-framework WebKit")
 target_include_directories(breadboard-impl PRIVATE src ${clap-wrapper_SOURCE_DIR}/include)
 target_compile_definitions(breadboard-impl PRIVATE BREADBOARD_VERSION="${PROJECT_VERSION}")
 target_compile_options(breadboard-impl PRIVATE -Wall -Wextra -Wno-unused-parameter)
-set_source_files_properties(src/Editor_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+set_source_files_properties(src/Editor_mac.mm src/Upload_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
 # clap-wrapper v0.12.1 reads a misspelled C1ST_BUNDLE_IDENTIFER for the VST3 and AUv2 (see the plugin repo)
 set(C1ST_BUNDLE_IDENTIFER "studio.plugincircuit.breadboard")
@@ -80,8 +82,10 @@ make_clapfirst_plugins(
 	COPY_AFTER_BUILD FALSE
 	ASSET_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugins
 	STANDALONE_CONFIGURATIONS
-		standalone "Breadboard" "studio.plugincircuit.breadboard.synth"
-		standalone_fx "Breadboard FX" "studio.plugincircuit.breadboard.fx")
+		standalone "Breadboard" "studio.plugincircuit.breadboard.synth") # one app for all kinds: Plugin.h, `app_`
+
+# clap-wrapper lists the plugins for the AUv2 once, when this helper is built: again when the list changes
+set_property(TARGET Breadboard_auv2-build-helper APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Factory.cpp)
 
 # --- breadboard-mcp: what AI agents launch (MCP over stdio); it talks to the open Breadboard windows ------------
 add_executable(breadboard-mcp mcp/main.cpp)
@@ -89,7 +93,7 @@ target_include_directories(breadboard-mcp PRIVATE src ${BREADBOARD_CHOC_DIR})
 target_compile_definitions(breadboard-mcp PRIVATE BREADBOARD_VERSION="${PROJECT_VERSION}")
 target_compile_options(breadboard-mcp PRIVATE -Wall -Wextra)
 
-foreach(target Breadboard_clap Breadboard_vst3 Breadboard_auv2 Breadboard_standalone Breadboard_standalone_fx)
+foreach(target Breadboard_clap Breadboard_vst3 Breadboard_auv2 Breadboard_standalone)
 	add_dependencies(${target} breadboard-ui breadboard-mcp)
 	add_custom_command(TARGET ${target} POST_BUILD
 		COMMAND ${CMAKE_COMMAND} -E copy_directory ${UI_DIST} $<TARGET_FILE_DIR:${target}>/../Resources/breadboard
@@ -101,7 +105,7 @@ endforeach()
 # --- tests -------------------------------------------------------------------------------------------------------
 enable_testing()
 set(FIXTURES ${CMAKE_BINARY_DIR}/fixtures)
-file(GLOB FIXTURE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/patches/*.dsp)
+file(GLOB FIXTURE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/patches/*.dsp ${UI_DIR}/examples/*.dsp)
 add_custom_command(OUTPUT ${FIXTURES}/stamp
 	COMMAND ${BUN_EXECUTABLE} compile-cli.ts ${FIXTURES} ${FIXTURE_SOURCES}
 	COMMAND ${CMAKE_COMMAND} -E touch ${FIXTURES}/stamp
@@ -118,15 +122,16 @@ add_dependencies(breadboard-host-test Breadboard_clap breadboard-fixtures)
 add_test(NAME host COMMAND breadboard-host-test ${CMAKE_BINARY_DIR}/plugins/Breadboard.clap ${FIXTURES})
 set_tests_properties(host PROPERTIES TIMEOUT 60 LABELS breadboard)
 
-# opens a real window: needs a logged-in GUI session
+# runs the page in a window that is never shown: needs a logged-in GUI session
 add_executable(breadboard-editor-test tests/editor_test.mm)
 target_link_libraries(breadboard-editor-test PRIVATE clap "-framework Cocoa" "-framework WebKit")
 set_source_files_properties(tests/editor_test.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_dependencies(breadboard-editor-test Breadboard_clap)
-foreach(kind synth fx)
+foreach(kind synth fx midi app)
 	add_test(NAME editor-${kind}
-		COMMAND breadboard-editor-test ${CMAKE_BINARY_DIR}/plugins/Breadboard.clap ${kind} ${CMAKE_BINARY_DIR}/editor-${kind}.png)
-	set_tests_properties(editor-${kind} PROPERTIES TIMEOUT 60 LABELS "breadboard;gui" RUN_SERIAL TRUE)
+		COMMAND breadboard-editor-test ${CMAKE_BINARY_DIR}/plugins/Breadboard.clap ${kind} ${CMAKE_BINARY_DIR}/editor-${kind}.png
+			${BUN_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/upload-server.ts)
+	set_tests_properties(editor-${kind} PROPERTIES TIMEOUT 60 LABELS "breadboard;gui")
 endforeach()
 # an agent's view: breadboard-mcp, launched as an agent does, against an open window
 add_test(NAME mcp COMMAND breadboard-editor-test ${CMAKE_BINARY_DIR}/plugins/Breadboard.clap mcp

@@ -1,6 +1,9 @@
 #include "Plugin.h"
 
+#include "core/Util.h"
+
 #include <choc/memory/choc_Base64.h>
+#include <choc/text/choc_JSON.h>
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +12,8 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <utility>
 
 namespace breadboard {
@@ -19,6 +24,15 @@ namespace {
 
 const char *const synthFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 const char *const fxFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
+const char *const midiFeatures[] = {CLAP_PLUGIN_FEATURE_NOTE_EFFECT, nullptr};
+
+const char *nameOf(Kind kind) { return kind == Kind::Synth ? "synth" : kind == Kind::Effect ? "effect" : "midi"; }
+
+// clap-wrapper's standalone, whose window has no track around it
+bool isApp(const clap_host *host) { return host->name && !std::strcmp(host->name, "CLAP-Wrapper-As-Standalone"); }
+
+// who publishes, kept for the next time
+std::filesystem::path publisherFile() { return Paths::root() / "breadboard" / "publisher.json"; }
 
 constexpr clap_plugin_descriptor describe(const char *id, const char *name, const char *text, const char *const *features) {
 	return {CLAP_VERSION_INIT, id, name, "Plugin Circuit", "", "", "", BREADBOARD_VERSION, text, features};
@@ -38,16 +52,17 @@ constexpr float kCeiling = 2.0f; // +6 dBFS: feedback gone wrong while live codi
 
 } // namespace
 
-const clap_plugin_descriptor Plugin::synthDescriptor =
-	describe("studio.plugincircuit.breadboard.synth", "Breadboard", "Write an instrument in Faust and play it", synthFeatures);
-const clap_plugin_descriptor Plugin::fxDescriptor =
-	describe("studio.plugincircuit.breadboard.fx", "Breadboard FX", "Write an effect in Faust and hear it", fxFeatures);
+const clap_plugin_descriptor Plugin::descriptors[3] = {
+	describe("studio.plugincircuit.breadboard.synth", "Breadboard", "Write an instrument in Faust and play it", synthFeatures),
+	describe("studio.plugincircuit.breadboard.fx", "Breadboard FX", "Write an effect in Faust and hear it", fxFeatures),
+	describe("studio.plugincircuit.breadboard.midi", "Breadboard MIDI", "Write a MIDI effect in Faust and play through it", midiFeatures),
+};
 
 // ---- lifetime ---------------------------------------------------------------------------------------------------
 
-Plugin::Plugin(const clap_host *host, bool instrument) : host_(host), instrument_(instrument) {
+Plugin::Plugin(const clap_host *host, Kind home) : host_(host), home_(home), app_(home == Kind::Synth && isApp(host)) {
 	plugin_ = vtable();
-	plugin_.desc = instrument ? &synthDescriptor : &fxDescriptor;
+	plugin_.desc = &descriptors[size_t(home)];
 	plugin_.plugin_data = this;
 	slots_.fill(kNoControl);
 	uiEvents_.reset(1024);
@@ -80,6 +95,8 @@ bool Plugin::activate(double sampleRate, uint32_t minFrames, uint32_t maxFrames)
 	sampleRate_ = sampleRate;
 	minFrames_ = minFrames;
 	maxFrames_ = maxFrames;
+	if (app_) previewBuffer_.resize(maxFrames);
+	preview_.setSampleRate(sampleRate);
 	if (playing_ && !playing_->inner->activate(sampleRate, minFrames, maxFrames)) {
 		error_ = "The patch couldn't start";
 		return false;
@@ -282,15 +299,76 @@ void Plugin::releaseNotes() {
 		if (std::exchange(uiHeld_[key], false)) push(UiEvent::NoteOff, 0, key, 0);
 }
 
+// ---- export and upload ------------------------------------------------------------------------------------------
+
+static choc::value::Value publisher() {
+	try {
+		std::ifstream in(publisherFile());
+		if (in) return choc::json::parse(std::string(std::istreambuf_iterator<char>(in), {}));
+	} catch (const std::exception &) {
+	}
+	return choc::value::createObject({});
+}
+
+std::string Plugin::publish(const std::string &command, const choc::value::ValueView &args) {
+	auto text = [&](const char *name) { return args[name].getWithDefault<std::string>(""); };
+	std::vector<uint8_t> bundle;
+	if (!choc::base64::decodeToContainer(bundle, text("bundle")) || bundle.empty()) return "The plugin didn't arrive whole";
+	if (!editor_) return "The window is closed";
+
+	std::error_code ec;
+	std::filesystem::create_directories(publisherFile().parent_path(), ec);
+	std::ofstream(publisherFile()) << choc::json::toString(choc::value::createObject({}, "author", text("author"), "user", text("user")));
+
+	if (command == "export") {
+		editor_->saveFile(text("fileName"), std::move(bundle), [this](const std::string &error, const std::string &path) {
+			published_ = choc::value::createObject({}, "error", error, "path", path);
+		});
+	} else {
+		if (upload_) return "An upload is still running";
+		upload_ = Upload::start({Paths::apiBase(), text("user"), text("meta"), std::move(bundle)});
+	}
+	return {};
+}
+
+void Plugin::finishUpload() {
+	if (!upload_) return;
+	const auto result = upload_->take();
+	if (!result) return;
+	upload_.reset();
+	std::string error, id;
+	if (result->status == 0) {
+		error = "Plugin Circuit doesn't answer at " + Paths::apiBase() + ": " + result->body;
+	} else {
+		try {
+			const auto body = choc::json::parse(result->body);
+			if (result->status == 201) id = body["plugins"][0]["id"].toString();
+			else error = body["error"].getWithDefault<std::string>("");
+		} catch (const std::exception &) {
+		}
+		if (id.empty() && error.empty()) error = "Plugin Circuit answered with status " + std::to_string(result->status);
+	}
+	if (error.empty()) publishedUrl_ = Paths::apiBase() + "/plugins/" + urlEncode(id);
+	published_ = choc::value::createObject({}, "error", error, "url", error.empty() ? publishedUrl_ : std::string());
+}
+
 choc::value::Value Plugin::request(const std::string &command, const choc::value::ValueView &args) {
 	auto text = [&](const char *name) { return args[name].getWithDefault<std::string>(""); };
 	auto number = [&](const char *name) { return args[name].getWithDefault<double>(0); };
 
 	if (command == "poll") return poll(args);
 	if (command == "hello") {
-		return choc::value::createObject({}, "instrument", instrument_, "source", draft_, "helper", helperPath(), "compiled",
+		return choc::value::createObject({}, "home", std::string(nameOf(home_)), "app", app_, "firstTime", !std::exchange(opened_, true), "source", draft_, "helper", helperPath(), "compiled",
 		                                 latest_ ? latest_->source : std::string(), "revision", int64_t(revision_), "version",
-		                                 std::string(BREADBOARD_VERSION));
+		                                 std::string(BREADBOARD_VERSION), "api", Paths::apiBase(), "publisher", publisher());
+	}
+	if (command == "export" || command == "upload") {
+		if (const auto why = publish(command, args); !why.empty()) published_ = choc::value::createObject({}, "error", why);
+		return {};
+	}
+	if (command == "openPublished") {
+		if (editor_ && !publishedUrl_.empty()) editor_->openInBrowser(publishedUrl_);
+		return {};
 	}
 	if (command == "draft") {
 		draft_ = text("source");
@@ -330,7 +408,10 @@ choc::value::Value Plugin::request(const std::string &command, const choc::value
 choc::value::Value Plugin::describeInstance() const {
 	auto out = choc::value::createObject({});
 	out.addMember("plugin", std::string(plugin_.desc->name));
-	out.addMember("kind", std::string(instrument_ ? "instrument" : "effect"));
+	out.addMember("kind", std::string(nameOf(latest_ ? latest_->kind : home_)));
+	std::vector<Kind> accepted{home_};
+	if (app_) accepted = {Kind::Synth, Kind::Effect, Kind::Midi};
+	out.addMember("accepts", choc::value::createArray(uint32_t(accepted.size()), [&](uint32_t i) { return std::string(nameOf(accepted[i])); }));
 	out.addMember("host", std::string(host_->name ? host_->name : ""));
 	out.addMember("running", latest_ ? latest_->name : std::string());
 	out.addMember("controls", choc::value::createArray(latest_ ? uint32_t(latest_->controls.size()) : 0, [&](uint32_t i) {
@@ -362,7 +443,7 @@ std::string Plugin::startListening(const choc::value::ValueView &args) {
 	const auto now = std::chrono::steady_clock::now();
 	const auto after = [&](double s) { return now + std::chrono::milliseconds(int(s * 1000)); };
 	listening_ = Listening{after(seconds * 0.7), after(seconds + 3), {}};
-	if (const auto notes = args["notes"]; instrument_ && notes.isArray())
+	if (const auto notes = args["notes"]; home_ != Kind::Effect && notes.isArray())
 		for (uint32_t i = 0; i < std::min(notes.size(), 16u); ++i)
 			if (const auto key = notes[i].getWithDefault<int64_t>(-1); key >= 0 && key < 128) {
 				listening_->keys.push_back(uint32_t(key));
@@ -421,6 +502,7 @@ void Plugin::serveAgent() {
 
 choc::value::Value Plugin::poll(const choc::value::ValueView &args) {
 	housekeeping();
+	finishUpload();
 	auto out = choc::value::createObject({});
 	const auto count = latest_ ? uint32_t(latest_->controls.size()) : 0;
 	auto value = [&](uint32_t i) { return latest_->values[i].load(std::memory_order_relaxed); };
@@ -432,6 +514,7 @@ choc::value::Value Plugin::poll(const choc::value::ValueView &args) {
 	out.addMember("peak", choc::value::createArray(2, [&](uint32_t c) { return double(peak_[c].exchange(0, std::memory_order_relaxed)); }));
 	out.addMember("values", choc::value::createArray(count, value));
 	out.addMember("texts", choc::value::createArray(count, [&](uint32_t i) { return latest_->inner->paramText(latest_->controls[i].id, value(i)); }));
+	if (published_) out.addMember("published", *std::exchange(published_, {}));
 	if (agentForPage_) out.addMember("agent", *std::exchange(agentForPage_, {}));
 	if (uint64_t(args["revision"].getWithDefault<int64_t>(0)) != revision_) out.addMember("source", draft_);
 	if (uint64_t(args["generation"].getWithDefault<int64_t>(0)) != generation_)
@@ -471,17 +554,28 @@ bool Plugin::startProcessing() {
 
 void Plugin::stopProcessing() {
 	if (playing_) playing_->inner->stopProcessing();
-	for (auto &channel : held_) channel.fill(0);
+	held_.clear();
+	sent_.clear();
+	preview_.reset();
 }
 
 void Plugin::reset() {
-	for (auto &channel : held_) channel.fill(0);
+	held_.clear();
+	sent_.clear();
+	preview_.reset();
 	if (playing_) playing_->inner->plugin()->reset(playing_->inner->plugin());
 }
 
 void Plugin::takePending() {
 	auto *next = pending_.exchange(nullptr, std::memory_order_acquire);
 	if (!next) return;
+	// nobody else would end the notes the old patch started
+	const auto sounding = sent_;
+	sounding.each([&](int channel, int key, float) {
+		const auto off = noteEvent(channel, key, 0);
+		sendNote(&off.header);
+	});
+	preview_.reset();
 	if (playing_) {
 		playing_->inner->stopProcessing();
 		retired_.store(playing_, std::memory_order_release); // empty: checked by process()
@@ -491,35 +585,36 @@ void Plugin::takePending() {
 	playing_->inner->startProcessing();
 	fadeIn_ = true;
 	// keys still down play on in the new patch
-	for (int channel = 0; channel < 16; ++channel)
-		for (int key = 0; key < 128; ++key)
-			if (const float velocity = held_[size_t(channel)][size_t(key)]; velocity > 0) {
-				clap_event_note n{};
-				n.header = {sizeof(n), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0};
-				n.note_id = -1;
-				n.channel = int16_t(channel);
-				n.key = int16_t(key);
-				n.velocity = velocity;
-				events_.add(&n.header);
-			}
+	held_.each([&](int channel, int key, float velocity) {
+		const auto on = noteEvent(channel, key, velocity);
+		if (app_ && playing_->kind == Kind::Effect) preview_.add(&on.header);
+		else events_.add(&on.header);
+	});
 }
 
-void Plugin::trackNotes(const clap_event_header *h) {
-	if (h->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
-	auto set = [&](int channel, int key, float velocity) {
-		for (int c = channel < 0 ? 0 : channel; c <= (channel < 0 ? 15 : channel) && c < 16; ++c)
-			for (int k = key < 0 ? 0 : key; k <= (key < 0 ? 127 : key) && k < 128; ++k) held_[size_t(c)][size_t(k)] = velocity;
-	};
-	if (h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF || h->type == CLAP_EVENT_NOTE_CHOKE) {
-		auto *n = reinterpret_cast<const clap_event_note *>(h);
-		set(n->channel, n->key, h->type == CLAP_EVENT_NOTE_ON ? std::max(float(n->velocity), 1.0f / 127) : 0);
-	} else if (h->type == CLAP_EVENT_MIDI) {
-		auto *m = reinterpret_cast<const clap_event_midi *>(h);
-		const int status = m->data[0] & 0xf0, channel = m->data[0] & 0x0f;
-		if (status == 0x90) set(channel, m->data[1] & 0x7f, float(m->data[2] & 0x7f) / 127);
-		if (status == 0x80) set(channel, m->data[1] & 0x7f, 0);
-		if (status == 0xb0 && (m->data[1] == 120 || m->data[1] == 123)) set(channel, -1, 0);
+// A note from a MIDI effect: to the DAW, in the app to the test sound.
+void Plugin::sendNote(const clap_event_header *h) {
+	union {
+		clap_event_header header;
+		clap_event_note note;
+		clap_event_note_expression expression;
+		clap_event_midi midi;
+	} e;
+	if (h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->size > sizeof(e)) return;
+	std::memcpy(&e, h, h->size);
+	// the patch may have a port for each channel, we have one
+	if (h->type == CLAP_EVENT_MIDI) e.midi.port_index = 0;
+	else if (h->type == CLAP_EVENT_NOTE_EXPRESSION) e.expression.port_index = 0;
+	else if (h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF || h->type == CLAP_EVENT_NOTE_CHOKE) e.note.port_index = 0;
+	else return;
+
+	if (const auto n = noteOf(h)) {
+		sent_.apply(*n);
+		if (recording_ && recording_->noteCount < recording_->notes.size())
+			recording_->notes[recording_->noteCount++] = {recording_->used + h->time, n->key, n->velocity};
 	}
+	if (app_) preview_.add(&e.header);
+	else if (home_ == Kind::Midi && out_) out_->try_push(out_, &e.header);
 }
 
 void Plugin::toHost(uint16_t type, uint32_t slot, double value, uint32_t time) {
@@ -539,11 +634,13 @@ void Plugin::toHost(uint16_t type, uint32_t slot, double value, uint32_t time) {
 	}
 }
 
-// The patch changed one of its own controls (MIDI learn in the code), or a voice ended.
+// The patch changed one of its own controls (MIDI learn in the code), sent a note, or a voice ended.
 void Plugin::innerEvent(const clap_event_header *h) {
 	if (!out_ || h->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
 	if (h->type == CLAP_EVENT_NOTE_END) {
-		out_->try_push(out_, h);
+		if (home_ == Kind::Synth) out_->try_push(out_, h);
+	} else if (playing_ && playing_->kind == Kind::Midi && h->type != CLAP_EVENT_PARAM_VALUE) {
+		sendNote(h);
 	} else if (h->type == CLAP_EVENT_PARAM_VALUE && playing_) {
 		auto *e = reinterpret_cast<const clap_event_param_value *>(h);
 		const int i = playing_->find(e->param_id);
@@ -568,6 +665,12 @@ void Plugin::collect(const clap_input_events *in, const clap_output_events *out,
 		events_.add(&e.header);
 	};
 
+	auto addNote = [&](const clap_event_header *h, const NoteChange &n) {
+		held_.apply(n);
+		if (app_ && playing_ && playing_->kind == Kind::Effect) preview_.add(h);
+		else events_.add(h);
+	};
+
 	for (UiEvent u; uiEvents_.pop(u);) {
 		if (!playing_ || u.generation != playing_->generation || u.index >= playing_->controls.size()) continue;
 		const auto &c = playing_->controls[u.index];
@@ -584,14 +687,8 @@ void Plugin::collect(const clap_input_events *in, const clap_output_events *out,
 	}
 	if (notes)
 		for (UiEvent u; uiNotes_.pop(u);) {
-			clap_event_note n{};
-			const bool on = u.kind == UiEvent::NoteOn;
-			n.header = {sizeof(n), 0, CLAP_CORE_EVENT_SPACE_ID, uint16_t(on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), 0};
-			n.note_id = -1;
-			n.key = int16_t(u.index);
-			n.velocity = u.value;
-			trackNotes(&n.header);
-			events_.add(&n.header);
+			const auto n = noteEvent(0, int(u.index), u.kind == UiEvent::NoteOn ? std::max(float(u.value), 1.0f / 127) : 0);
+			addNote(&n.header, *noteOf(&n.header));
 		}
 
 	for (uint32_t i = 0, n = in ? in->size(in) : 0; i < n; ++i) {
@@ -607,8 +704,9 @@ void Plugin::collect(const clap_input_events *in, const clap_output_events *out,
 		} else if (core && (h->type == CLAP_EVENT_PARAM_MOD || h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN ||
 		                    h->type == CLAP_EVENT_PARAM_GESTURE_END)) {
 			continue; // our parameters aren't modulatable
+		} else if (const auto n = noteOf(h); n && notes) {
+			addNote(h, *n);
 		} else {
-			if (notes) trackNotes(h);
 			events_.add(h);
 		}
 	}
@@ -621,28 +719,50 @@ void Plugin::flush(const clap_input_events *in, const clap_output_events *out) {
 	out_ = nullptr;
 }
 
-void Plugin::record(const clap_audio_buffer &out, uint32_t frames) {
-	if (!recording_) recording_ = listenIn_.exchange(nullptr, std::memory_order_acquire);
+void Plugin::record(const clap_audio_buffer *out, uint32_t frames) {
 	if (!recording_) return;
 	auto &r = *recording_;
+	r.audio = out != nullptr;
 	const auto n = std::min<size_t>(frames, r.samples.size() - r.used);
-	const float scale = out.channel_count ? 1.0f / float(out.channel_count) : 0;
-	for (size_t i = 0; i < n; ++i) {
-		float sum = 0;
-		for (uint32_t c = 0; c < out.channel_count; ++c) sum += out.data32[c][i];
-		r.samples[r.used + i] = sum * scale;
+	if (out) {
+		const float scale = out->channel_count ? 1.0f / float(out->channel_count) : 0;
+		for (size_t i = 0; i < n; ++i) {
+			float sum = 0;
+			for (uint32_t c = 0; c < out->channel_count; ++c) sum += out->data32[c][i];
+			r.samples[r.used + i] = sum * scale;
+		}
 	}
 	r.used += n;
 	if (r.used == r.samples.size()) listenOut_.store(std::exchange(recording_, nullptr), std::memory_order_release);
 }
 
+// The app has no song: 120 BPM, always running, so patches in time with one can be tried.
+const clap_event_transport *Plugin::appTransport(uint32_t frames) {
+	constexpr double kTempo = 120;
+	transport_.header = {sizeof(transport_), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
+	transport_.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE |
+	                   CLAP_TRANSPORT_HAS_TIME_SIGNATURE | CLAP_TRANSPORT_IS_PLAYING;
+	transport_.song_pos_beats = clap_beattime(std::llround(beats_ * double(CLAP_BEATTIME_FACTOR)));
+	transport_.song_pos_seconds = clap_sectime(std::llround(beats_ * 60 / kTempo * double(CLAP_SECTIME_FACTOR)));
+	transport_.tempo = kTempo;
+	transport_.bar_number = int32_t(beats_ / 4);
+	transport_.bar_start = clap_beattime(transport_.bar_number) * 4 * CLAP_BEATTIME_FACTOR;
+	transport_.tsig_num = transport_.tsig_denom = 4;
+	beats_ += double(frames) / sampleRate_ * kTempo / 60;
+	return &transport_;
+}
+
 clap_process_status Plugin::process(const clap_process *p) {
 	const uint32_t frames = p->frames_count;
-	if (p->audio_outputs_count == 0) return CLAP_PROCESS_CONTINUE;
-	const auto &out = p->audio_outputs[0];
-	const bool hasInput = !instrument_ && p->audio_inputs_count > 0;
+	const auto *out = p->audio_outputs_count ? &p->audio_outputs[0] : nullptr; // none: a MIDI effect in a DAW
+	float *const *outData = out ? out->data32 : nullptr;
+	const uint32_t outChannels = out ? out->channel_count : 0;
+	const bool hasInput = home_ == Kind::Effect && p->audio_inputs_count > 0;
 	const float *const *in = hasInput ? p->audio_inputs[0].data32 : nullptr;
-	const uint32_t inChannels = hasInput ? p->audio_inputs[0].channel_count : 0;
+	uint32_t inChannels = hasInput ? p->audio_inputs[0].channel_count : 0;
+	const auto *transport = app_ && !p->transport ? appTransport(frames) : p->transport;
+	out_ = p->out_events;
+	if (!recording_) recording_ = listenIn_.exchange(nullptr, std::memory_order_acquire);
 
 	// a waiting patch: this block fades the old one out, the next starts the new one
 	events_.clear();
@@ -657,22 +777,34 @@ clap_process_status Plugin::process(const clap_process *p) {
 	}
 	collect(p->in_events, p->out_events, true);
 
+	float *const previewIn[] = {previewBuffer_.data(), previewBuffer_.data()};
+	if (app_ && playing_ && playing_->kind == Kind::Effect) {
+		preview_.render(previewBuffer_.data(), frames);
+		in = previewIn;
+		inChannels = 2;
+	}
 	if (playing_) {
-		playing_->inner->process(in, inChannels, out.data32, out.channel_count, frames, p->steady_time, p->transport, &events_.list, &innerOut_);
+		playing_->inner->process(in, inChannels, outData, outChannels, frames, p->steady_time, transport, &events_.list, &innerOut_);
 	} else {
-		for (uint32_t c = 0; c < out.channel_count; ++c) {
+		for (uint32_t c = 0; c < outChannels; ++c) {
 			if (c < inChannels) {
-				if (in[c] != out.data32[c]) std::memcpy(out.data32[c], in[c], sizeof(float) * frames);
+				if (in[c] != outData[c]) std::memcpy(outData[c], in[c], sizeof(float) * frames);
 			} else {
-				std::memset(out.data32[c], 0, sizeof(float) * frames);
+				std::memset(outData[c], 0, sizeof(float) * frames);
 			}
 		}
+		if (home_ == Kind::Midi) // notes pass through, as audio does
+			for (uint32_t i = 0, n = events_.list.size(&events_.list); i < n; ++i) sendNote(events_.list.get(&events_.list, i));
+	}
+	if (app_ && playing_ && playing_->kind == Kind::Midi && outChannels > 0) {
+		preview_.render(outData[0], frames);
+		for (uint32_t c = 1; c < outChannels; ++c) std::memcpy(outData[c], outData[0], sizeof(float) * frames);
 	}
 	out_ = nullptr;
 
 	const float step = frames ? 1.0f / float(frames) : 0;
-	for (uint32_t c = 0; c < out.channel_count; ++c) {
-		float *x = out.data32[c], peak = 0;
+	for (uint32_t c = 0; c < outChannels; ++c) {
+		float *x = outData[c], peak = 0;
 		for (uint32_t i = 0; i < frames; ++i) {
 			float y = std::isfinite(x[i]) ? std::clamp(x[i], -kCeiling, kCeiling) : 0.0f;
 			if (fadeOut) y *= 1 - float(i + 1) * step;
@@ -693,27 +825,28 @@ struct Plugin::Glue {
 	static Plugin &of(const clap_plugin *p) { return *static_cast<Plugin *>(p->plugin_data); }
 
 	static constexpr clap_plugin_audio_ports audioPorts = {
-		.count = [](const clap_plugin *p, bool isInput) -> uint32_t { return isInput && of(p).instrument_ ? 0 : 1; },
+		.count = [](const clap_plugin *p, bool isInput) -> uint32_t { return of(p).hasAudioPort(isInput) ? 1 : 0; },
 		.get = [](const clap_plugin *p, uint32_t index, bool isInput, clap_audio_port_info *info) {
-			if (index != 0 || (isInput && of(p).instrument_)) return false;
+			if (index != 0 || !of(p).hasAudioPort(isInput)) return false;
 			*info = {};
 			info->id = isInput ? 1 : 0;
 			std::snprintf(info->name, sizeof(info->name), "%s", isInput ? "Input" : "Output");
 			info->flags = CLAP_AUDIO_PORT_IS_MAIN;
 			info->channel_count = 2;
 			info->port_type = CLAP_PORT_STEREO;
-			info->in_place_pair = of(p).instrument_ ? CLAP_INVALID_ID : isInput ? 0 : 1;
+			info->in_place_pair = of(p).home_ != Kind::Effect ? CLAP_INVALID_ID : isInput ? 0 : 1;
 			return true;
 		},
 	};
 	static constexpr clap_plugin_note_ports notePorts = {
-		.count = [](const clap_plugin *p, bool isInput) -> uint32_t { return isInput && of(p).instrument_ ? 1 : 0; },
+		.count = [](const clap_plugin *p, bool isInput) -> uint32_t { return of(p).hasNotePort(isInput) ? 1 : 0; },
 		.get = [](const clap_plugin *p, uint32_t index, bool isInput, clap_note_port_info *info) {
-			if (index != 0 || !isInput || !of(p).instrument_) return false;
+			if (index != 0 || !of(p).hasNotePort(isInput)) return false;
 			*info = {};
 			info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
 			info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
-			std::snprintf(info->name, sizeof(info->name), "Notes");
+			std::snprintf(info->name, sizeof(info->name), "%s", isInput ? "Notes" : "Notes out");
+			info->id = isInput ? 0 : 1;
 			return true;
 		},
 	};
@@ -756,6 +889,8 @@ struct Plugin::Glue {
 		.destroy = [](const clap_plugin *p) {
 			of(p).agent_.reset();
 			of(p).agentForPage_.reset();
+			of(p).upload_.reset();
+			of(p).published_.reset();
 			of(p).editor_.reset();
 		},
 		.set_scale = [](const clap_plugin *, double) { return false; },
