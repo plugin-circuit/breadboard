@@ -31,7 +31,7 @@ for (const patch of patches) {
   const published = await bundle(faust, compiler, adapter, source, `breadboard.test.${name}`)
   const folder = join(out, `${name}.wclap`)
   await mkdir(folder, { recursive: true })
-  const unpack = Bun.spawn(["tar", "xzf", "-", "-C", folder], { stdin: published.bundle })
+  const unpack = Bun.spawn(["tar", "xzf", "-"], { cwd: folder, stdin: published.bundle })
   if ((await unpack.exited) !== 0) throw new Error(`${name}: the bundle can't be unpacked`)
   console.log(`${basename(patch)}: ${result.name}, ${result.module.length} bytes`)
 }

@@ -4,6 +4,7 @@
 
 #include "Process.h"
 
+#include <choc/gui/choc_MessageLoop.h>
 #include <choc/gui/choc_WebView.h>
 
 #include <atomic>

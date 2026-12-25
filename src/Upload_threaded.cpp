@@ -93,7 +93,7 @@ private:
 		if (!step(WinHttpSendRequest(request, headers.c_str(), DWORD(-1), body.data(), DWORD(body.size()), DWORD(body.size()), DWORD_PTR(this))) ||
 		    !step(WinHttpReceiveResponse(request, nullptr)) ||
 		    !WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &size, nullptr))
-			return {0, messageOf(error ? error : GetLastError())};
+			return {0, messageOf(error ? error.load() : GetLastError())};
 		static thread_local char buffer[16384];
 		while (result.body.size() < kMaxAnswer) {
 			if (!step(WinHttpReadData(request, buffer, sizeof(buffer), nullptr))) return {0, messageOf(error)};
