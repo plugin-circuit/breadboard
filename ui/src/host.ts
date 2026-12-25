@@ -1,4 +1,4 @@
-// The plugin side of the page (src/Editor_mac.mm binds `breadboardRequest`).
+// The plugin side of the page (src/Page.cpp binds `breadboardRequest`).
 import type { Kind } from "./compile"
 
 export type Control = {

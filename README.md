@@ -1,24 +1,30 @@
 # Plugin Circuit Breadboard
 
 Write a synth, audio effect or MIDI effect in [Faust](https://faust.grame.fr) inside the DAW and hear it on the track while you type.
-Prototype, macOS only. Licensed under the [GNU AGPL, version 3](LICENSE).
+Prototype for macOS, Windows and Linux, tested in real DAWs on none of them yet. Licensed under the [GNU AGPL, version 3](LICENSE).
 The examples a patch starts from are under [MIT-0](ui/examples/LICENSE): what you make from them is yours.
 So is the script that a published custom interface contains ([MIT-0](ui/src/custom/LICENSE)).
 
 ## Build
 
 Needs CMake, Ninja, Bun, and the `plugin` repo checked out next to this one (or `-DBREADBOARD_PLUGIN_SOURCE_DIR=...`):
-its `plugincircuit-core` hosts the compiled patches.
+its `plugincircuit-core` hosts the compiled patches. Windows needs Visual Studio 2022 (a developer prompt) and, to run,
+the WebView2 runtime (part of Windows 11). Linux needs, on Ubuntu 24.04: `libwebkit2gtk-4.1-dev libgtkmm-3.0-dev
+libasound2-dev libpulse-dev`, and `xvfb` for the tests.
 
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-ctest --test-dir build -L breadboard -j4 # silent; "gui" tests need a logged-in session, but show no window
+ctest --test-dir build -L breadboard -j4 # silent; "gui" tests need a logged-in session (macOS: no window appears; Linux: run it under xvfb-run)
 (cd ui && bun run check)
 ```
 
 `build/plugins` holds `Breadboard.clap`, `.vst3`, `.component` (each holds Breadboard, Breadboard FX and Breadboard MIDI)
-and the standalone `Breadboard.app`.
+and the standalone `Breadboard.app`. On Windows and Linux there is no `.component`, and `Breadboard.resources` must stay
+next to the plugin or app: it holds the page and `breadboard-mcp`.
+
+On Linux the window lives in the DAW's X11 window and runs on the DAW's CLAP timer (`src/Editor_linux.cpp`); a DAW without
+`clap.timer-support` can't show it.
 
 ## Synth, audio effect, MIDI effect
 
@@ -68,14 +74,14 @@ the same things from the published plugin.
 
 A project can bring a page somebody else wrote, so it runs isolated: a sandboxed frame without network access, which can't
 reach the rest of the window. The native side answers only requests with a secret that the frame can't read
-(`src/Editor_mac.mm`).
+(`src/Page.cpp`).
 
 ## Agents (MCP)
 
-Any AI agent on the same Mac that speaks [MCP](https://modelcontextprotocol.io) over stdio can work on the patch in an
+Any AI agent on the same computer that speaks [MCP](https://modelcontextprotocol.io) over stdio can work on the patch in an
 open Breadboard window. "Agents" in the window copies instructions the user pastes into the agent, which then connects by
 itself; the MCP command and its JSON are under "Details". The program is `breadboard-mcp`, in `Contents/MacOS` of every
-bundle. Without arguments it is an MCP server. An agent with a terminal needs no setup: `breadboard-mcp guide` explains the
+bundle, on Windows and Linux in `Breadboard.resources`. Without arguments it is an MCP server. An agent with a terminal needs no setup: `breadboard-mcp guide` explains the
 tools, `breadboard-mcp call <tool> [name=value]...` runs one.
 
 | Tool | |
@@ -90,10 +96,11 @@ tools, `breadboard-mcp call <tool> [name=value]...` runs one.
 | `screenshot` | a picture of the interface or the whole window |
 | `faust_docs` | search the Faust libraries' documentation |
 
-- `set_code` needs the version `get_code` returned, so an agent can't overwrite what the user typed since. Cmd+Z undoes
+- `set_code` needs the version `get_code` returned, so an agent can't overwrite what the user typed since. Cmd+Z (Ctrl+Z) undoes
   an agent's change.
 - `breadboard-mcp` (`mcp/main.cpp`) keeps no state and has no network access. It reaches the windows through Unix sockets
-  in `/tmp/plugincircuit-breadboard-<uid>/`, which only this user can open (`src/AgentSocket.h`).
+  in `/tmp/plugincircuit-breadboard-<uid>/` (Windows: `%LOCALAPPDATA%\Breadboard\windows`), which only this user can open
+  (`src/AgentSocket.h`).
 - The window must be open: the compiler runs in its page.
 - It speaks MCP 2026-07-28 and the older versions with an `initialize` handshake.
 - Agents that only run on the web can't launch it; they would need a hosted relay.
@@ -107,6 +114,6 @@ of `faustwasm-webclap` (MIT), which adds the threaded build. Its package is in `
 
 ## Faust's licence
 
-Faust is LGPL-2.1. Its files are copied unmodified to `Resources/breadboard/faust/` and loaded at runtime, never bundled
-into our code. Files of the same name in `~/Library/Application Support/Plugin Circuit/breadboard/faust/` are used
-instead, so users can run their own build. Before a release: publish the exact source of the version we ship.
+Faust is LGPL-2.1. Its files are copied unmodified to `Resources/breadboard/faust/` (`Breadboard.resources/faust/`) and loaded at runtime, never bundled
+into our code. Files of the same name in `breadboard/faust/` of Plugin Circuit's data folder (`~/Library/Application Support/Plugin Circuit`,
+`%APPDATA%\Plugin Circuit`, `~/.local/share/plugin-circuit`) are used instead, so users can run their own build. Before a release: publish the exact source of the version we ship.
