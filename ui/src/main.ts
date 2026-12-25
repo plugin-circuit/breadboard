@@ -1,5 +1,5 @@
 import { indentWithTab } from "@codemirror/commands"
-import { EditorState, StateEffect, StateField } from "@codemirror/state"
+import { EditorState, StateEffect, StateField, Transaction } from "@codemirror/state"
 import { Decoration, type DecorationSet, EditorView, keymap } from "@codemirror/view"
 import { basicSetup } from "codemirror"
 import arp from "../examples/arp.dsp" with { type: "text" }
@@ -11,7 +11,7 @@ import tremolo from "../examples/tremolo.dsp" with { type: "text" }
 import type { Bundle, Kind } from "./compile"
 import type { CompileReply, CompileRequest } from "./compiler.worker"
 import { faust } from "./faust-language"
-import { type AgentRequest, base64, type Control, host, type Phase } from "./host"
+import { type AgentRequest, base64, type Control, host, type Phase, type UserContext } from "./host"
 import { declared, setUpPublishing } from "./publish"
 
 const byId = <T extends HTMLElement>(id: string) => {
@@ -83,6 +83,7 @@ const editor = new EditorView({
       errorLine,
       EditorView.updateListener.of((update) => {
         if (!update.docChanged) return
+        if (update.transactions.some((t) => t.annotation(Transaction.userEvent))) typedAt = performance.now()
         clearTimeout(typing)
         typing = setTimeout(() => {
           void host.draft(source()) // unfinished code is saved with the DAW project too
@@ -115,9 +116,30 @@ function finish(error: string) {
   settled = null
 }
 
+let typedAt = 0
+let turned: { control: string; at: number } | null = null
+const secondsSince = (time: number) => Math.round((performance.now() - time) / 1000)
+
+function userContext(): UserContext {
+  const { doc, selection } = editor.state
+  const { from, to, head, empty } = selection.main
+  const open = document.querySelector<HTMLDialogElement>("dialog[open]")
+  return {
+    view: open?.querySelector("h2")?.textContent ?? "Code editor",
+    cursorLine: doc.lineAt(head).number,
+    ...(!empty && {
+      selection: { fromLine: doc.lineAt(from).number, toLine: doc.lineAt(to).number, text: doc.sliceString(from, to) },
+    }),
+    ...(typedAt && { typedSecondsAgo: secondsSince(typedAt) }),
+    ...(turned && { turned: { control: turned.control, secondsAgo: secondsSince(turned.at) } }),
+    ...(!errorBox.hidden && { shownError: errorBox.textContent ?? "" }),
+  }
+}
+
 async function serve(request: AgentRequest) {
   const state = () => ({ code: source(), version: versionOf(source()) })
   if (request.command === "get") return host.agentReply(state())
+  if (request.command === "context") return host.agentReply({ version: state().version, user: userContext() })
   if (request.version !== versionOf(source()))
     return host.agentReply({ error: "The code has changed since you read it. Read it again, then make your change." })
   startDialog.close()
@@ -235,7 +257,10 @@ function showControls(controls: Control[]) {
     input.step = control.stepped ? "1" : "any"
     const slot = document.createElement("small")
     slot.textContent = control.slot < 0 ? "not automatable (all 32 used)" : `DAW parameter ${control.slot + 1}`
-    const send = (phase: Phase) => void host.edit(generation, index, input.valueAsNumber, phase)
+    const send = (phase: Phase) => {
+      turned = { control: control.name, at: performance.now() }
+      void host.edit(generation, index, input.valueAsNumber, phase)
+    }
     const begin = () => {
       if (held === index) return
       held = index
@@ -441,14 +466,33 @@ const published = setUpPublishing(hello, {
 })
 
 const dialog = byId<HTMLDialogElement>("connect")
+const command = `'${hello.helper.replaceAll("'", "'\\''")}'`
+byId("instructions").textContent =
+  `Connect to Breadboard, the window where I'm writing an audio plugin in Faust on this Mac.
+
+1. Run this in a terminal and read what it prints. It explains the tools:
+   ${command} guide
+2. See what I'm doing, then read my code:
+   ${command} call get_context
+   ${command} call get_code
+3. Tell me in a sentence or two what the patch does, and ask what I'd like to change.
+
+Run get_context again before each request of mine, as I keep working in the window. It must stay open.
+The same program is an MCP server (stdio, no arguments). Offer to add it under the name "breadboard" for next time, but ask me before you change any settings. If you have no terminal, I need to add it for you.`
 byId("helper").textContent = hello.helper
 byId("config").textContent = JSON.stringify({ mcpServers: { breadboard: { command: hello.helper } } }, null, 2)
 byId("agents").addEventListener("click", () => dialog.showModal())
 for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-copy]"))
   button.addEventListener("click", () => {
-    getSelection()?.selectAllChildren(byId(button.dataset.copy ?? ""))
-    document.execCommand("copy") // the clipboard API needs a secure origin
-    button.textContent = "Copied"
+    // the clipboard API needs a secure origin, and a closed <details> can't be selected
+    const text = document.createElement("textarea")
+    text.value = byId(button.dataset.copy ?? "").textContent ?? ""
+    dialog.append(text)
+    text.select()
+    const copied = document.execCommand("copy")
+    text.remove()
+    button.focus()
+    button.textContent = copied ? "Copied" : "Couldn't copy: see Details"
   })
 
 setSource(hello.source)

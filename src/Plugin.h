@@ -147,6 +147,8 @@ private:
 	void toHost(uint16_t type, uint32_t slot, double value, uint32_t time);
 	std::array<std::atomic<float>, 2> peak_{};
 	std::atomic<uint32_t> tail_{0};
+	std::atomic<bool> songPlays_{false}; // what the host last said, for agents
+	std::atomic<double> songTempo_{0};   // 0: it didn't say
 
 	// a recording for an agent: main -> audio through listenIn_, back through listenOut_ when full
 	std::atomic<Recording *> listenIn_{nullptr}, listenOut_{nullptr};

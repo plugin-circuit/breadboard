@@ -57,12 +57,15 @@ Circuit (`POST /v1/uploads`, see the website repo's `docs/API.md`).
 ## Agents (MCP)
 
 Any AI agent on the same Mac that speaks [MCP](https://modelcontextprotocol.io) over stdio can work on the patch in an
-open Breadboard window. "Agents" in the window shows the command and a JSON config to paste. The command is
-`breadboard-mcp`, in `Contents/MacOS` of every bundle.
+open Breadboard window. "Agents" in the window copies instructions the user pastes into the agent, which then connects by
+itself; the MCP command and its JSON are under "Details". The program is `breadboard-mcp`, in `Contents/MacOS` of every
+bundle. Without arguments it is an MCP server. An agent with a terminal needs no setup: `breadboard-mcp guide` explains the
+tools, `breadboard-mcp call <tool> [name=value]...` runs one.
 
 | Tool | |
 | --- | --- |
 | `list_instances` | the open windows, across all DAWs and the app |
+| `get_context` | what the user does: selected code, cursor, error on screen, control turned last, open dialog, song playing |
 | `get_code`, `set_code` | read the program; replace, compile and play it, or get the compiler's error |
 | `set_control` | turn a control |
 | `listen` | play notes and measure the output: level, clipping, strongest frequencies, the notes a MIDI effect sent |

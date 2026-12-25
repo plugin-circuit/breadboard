@@ -41,7 +41,7 @@ assert.deepEqual(found.supportedVersions, ["2026-07-28"])
 assert.equal(found.resultType, "complete")
 assert.equal((await rpc("tools/list", meta("1900-01-01"))).error.code, -32022)
 const { tools, ttlMs } = (await rpc("tools/list", meta())).result
-assert.equal(tools.length, 6)
+assert.equal(tools.length, 7)
 assert.ok(ttlMs > 0 && tools.every((t: Json) => t.inputSchema.type === "object"))
 
 // agents with the older handshake
@@ -68,6 +68,41 @@ const first = await call("get_code", at)
 const version = JSON.parse(first.texts[0] ?? "").version
 assert.match(first.texts[1] ?? "", /Ladder Synth/)
 
+// what the user does (breadboard-editor-test selected line 2 and turned Cutoff)
+const context = async () => JSON.parse((await call("get_context", at)).texts[0] ?? "")
+let seen = await context()
+assert.equal(seen.version, version)
+assert.equal(seen.user.view, "Code editor")
+assert.deepEqual(seen.user.selection, { fromLine: 2, toLine: 2, text: 'declare name "Ladder Synth";' })
+assert.equal(seen.user.turned.control, "Cutoff")
+assert.ok(seen.user.turned.secondsAgo < 60)
+assert.equal(seen.user.shownError, undefined)
+assert.equal(typeof seen.song.playing, "boolean")
+
+// the same tools as commands
+const command = (...words: string[]) => {
+  const { exitCode, stdout, stderr } = Bun.spawnSync([helper, ...words])
+  return { exitCode, out: stdout.toString(), problem: stderr.toString() }
+}
+const guide = command("guide")
+assert.equal(guide.exitCode, 0)
+for (const tool of tools) assert.ok(guide.out.includes(`## ${tool.name}\n`), tool.name)
+assert.equal(JSON.parse(command("call", "get_context", `instance=${open.instance}`).out).version, version)
+assert.match(command("call", "get_code").out, /Ladder Synth/)
+assert.equal(command("call", "set_control", "name=Resonance", "value=0.2").exitCode, 0)
+for (const wrong of [["nope"], ["get_code", "code=x"], ["set_control", "name=Resonance", "value=loud"], ["set_code", "code=@/no/such/file", "version=1"]]) {
+  const { exitCode, out, problem } = command("call", ...wrong)
+  assert.ok(exitCode === 1 && !out && problem, wrong.join(" "))
+}
+assert.equal(command("nonsense").exitCode, 2)
+const file = `${process.env.TMPDIR ?? "/tmp"}/breadboard-mcp-test-${process.pid}.dsp`
+await Bun.write(file, `${await Bun.file(`${import.meta.dir}/../ui/examples/ladder.dsp`).text()}// é "quoted"\n`)
+assert.equal(command("call", "set_code", `code=@${file}`, `version=${version}`).exitCode, 0)
+await Bun.file(file).delete()
+const written = await call("get_code", at)
+assert.match(written.texts[1] ?? "", /\/\/ é "quoted"\n$/)
+const version2 = JSON.parse(written.texts[0] ?? "").version
+
 const tone = (factor: number) => `import("stdfaust.lib");
 declare name "Agent – tone ♪";
 declare options "[nvoices:4]";
@@ -78,7 +113,7 @@ level = hslider("Level", 0.5, 0, 1, 0.01);
 process = os.osc(freq * ${factor}) * gain * level * en.asr(0.01, 1, 0.05, gate) <: _, _;
 `
 assert.ok((await call("set_code", { ...at, code: tone(1), version: "stale" })).failed, "unread code isn't overwritten")
-let set = await call("set_code", { ...at, code: tone(1), version })
+let set = await call("set_code", { ...at, code: tone(1), version: version2 })
 assert.equal(set.failed, false, set.texts[0])
 let state = JSON.parse(set.texts[0] ?? "")
 assert.equal(state.controls[0].name, "Level")
@@ -96,6 +131,8 @@ assert.ok((await call("set_control", { ...at, name: "Nope", value: 1 })).failed)
 // a mistake: the message comes back, the last patch plays on, and the version returned allows the fix
 set = await call("set_code", { ...at, code: `${tone(1)}\noops ((`, version: state.version })
 assert.ok(set.failed && /ERROR/.test(set.texts[0] ?? ""), set.texts[0])
+seen = await context()
+assert.ok(/ERROR/.test(seen.user.shownError), "the agent sees the error on screen")
 const next = /\(version (\w+)\)/.exec(set.texts[0] ?? "")?.[1]
 assert.ok((await pitch()).strongest.length > 0)
 set = await call("set_code", { ...at, code: tone(2), version: next })

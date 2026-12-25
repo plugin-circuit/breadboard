@@ -67,14 +67,22 @@
     <dialog id="connect" aria-labelledby="connect-title">
       <h2 id="connect-title">Connect an AI agent</h2>
       <p>
-        Any agent on this Mac that supports MCP can read, change and listen to this patch while this window is open. Add
-        a server with this command:
+        Paste the instructions into an agent on this Mac, such as Claude Code or Codex. It connects by itself and can then
+        read, change and hear your patch while this window is open.
       </p>
-      <pre id="helper"></pre>
-      <button type="button" data-copy="helper">Copy command</button>
-      <p>Many agents take it as JSON:</p>
-      <pre id="config"></pre>
-      <button type="button" data-copy="config">Copy JSON</button>
+      <button type="button" class="primary" data-copy="instructions">Copy instructions for agent</button>
+      <details>
+        <summary>Details</summary>
+        <p>What the agent gets to read:</p>
+        <pre id="instructions"></pre>
+        <p>Breadboard shows it your code, what you select, the control you turned last and the error on screen.</p>
+        <p>To set it up yourself, add an MCP server with this command:</p>
+        <pre id="helper"></pre>
+        <button type="button" data-copy="helper">Copy command</button>
+        <p>Or as JSON:</p>
+        <pre id="config"></pre>
+        <button type="button" data-copy="config">Copy JSON</button>
+      </details>
       <form method="dialog"><button type="submit">Close</button></form>
     </dialog>
     <script type="module" src="/main.js"></script>

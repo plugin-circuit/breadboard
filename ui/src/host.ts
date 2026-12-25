@@ -11,8 +11,18 @@ export type Control = {
   stepped: boolean
   slot: number // the DAW parameter it is on, -1 for none
 }
-export type AgentRequest = { command: "get" } | { command: "set"; code: string; version: string }
-export type AgentReply = { code?: string; version?: string; error?: string; warning?: string }
+export type AgentRequest =
+  { command: "get" } | { command: "context" } | { command: "set"; code: string; version: string }
+export type AgentReply = { code?: string; version?: string; error?: string; warning?: string; user?: UserContext }
+// What the user is doing. Seconds count back from now.
+export type UserContext = {
+  view: string // the open dialog, or the editor
+  cursorLine: number
+  selection?: { fromLine: number; toLine: number; text: string }
+  typedSecondsAgo?: number
+  turned?: { control: string; secondsAgo: number }
+  shownError?: string
+}
 export type Hello = {
   helper: string
   home: Kind // the plugin the DAW inserted

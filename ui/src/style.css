@@ -304,3 +304,15 @@ dialog pre {
 dialog form {
   text-align: right;
 }
+details {
+  margin-top: 16px;
+}
+summary {
+  width: fit-content;
+  color: var(--c-text-muted);
+  cursor: default;
+}
+#connect {
+  max-height: 85vh;
+  overflow-y: auto;
+}

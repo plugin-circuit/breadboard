@@ -414,6 +414,7 @@ choc::value::Value Plugin::describeInstance() const {
 	out.addMember("accepts", choc::value::createArray(uint32_t(accepted.size()), [&](uint32_t i) { return std::string(nameOf(accepted[i])); }));
 	out.addMember("host", std::string(host_->name ? host_->name : ""));
 	out.addMember("running", latest_ ? latest_->name : std::string());
+	out.addMember("song", choc::value::createObject({}, "playing", songPlays_.load(std::memory_order_relaxed), "tempo", songTempo_.load(std::memory_order_relaxed)));
 	out.addMember("controls", choc::value::createArray(latest_ ? uint32_t(latest_->controls.size()) : 0, [&](uint32_t i) {
 		              const auto &c = latest_->controls[i];
 		              return choc::value::createObject({}, "name", c.name, "value", latest_->values[i].load(), "min", c.min, "max", c.max);
@@ -487,7 +488,7 @@ void Plugin::serveAgent() {
 	const auto command = (*request)["command"].getWithDefault<std::string>("");
 	if (command == "describe") {
 		agent_->reply(describeInstance());
-	} else if (command == "get" || command == "set") {
+	} else if (command == "get" || command == "set" || command == "context") {
 		agentForPage_ = *request;
 	} else if (command == "control") {
 		const auto why = agentControl(*request);
@@ -761,6 +762,8 @@ clap_process_status Plugin::process(const clap_process *p) {
 	const float *const *in = hasInput ? p->audio_inputs[0].data32 : nullptr;
 	uint32_t inChannels = hasInput ? p->audio_inputs[0].channel_count : 0;
 	const auto *transport = app_ && !p->transport ? appTransport(frames) : p->transport;
+	songPlays_.store(transport && (transport->flags & CLAP_TRANSPORT_IS_PLAYING), std::memory_order_relaxed);
+	songTempo_.store(transport && (transport->flags & CLAP_TRANSPORT_HAS_TEMPO) ? transport->tempo : 0, std::memory_order_relaxed);
 	out_ = p->out_events;
 	if (!recording_) recording_ = listenIn_.exchange(nullptr, std::memory_order_acquire);
 

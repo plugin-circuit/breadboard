@@ -131,6 +131,13 @@ int main(int argc, char **argv) {
 		h.playing = kind == "midi";
 		waitFor("first patch plays", [&] { return text("patch") == first; });
 		if (mcp) {
+			// what the agent is told the user does
+			js(web, "{const s = [...document.querySelectorAll('.control')].find(c => c.textContent.includes('Cutoff')).querySelector('input'); "
+			        "s.value = s.max; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change'))}; 0");
+			js(web, "{const c = document.querySelector('.cm-content'); c.focus(); const press = (key, keyCode, metaKey, shiftKey) => "
+			        "c.dispatchEvent(new KeyboardEvent('keydown', {key, keyCode, metaKey, shiftKey, bubbles: true, cancelable: true})); "
+			        "press('ArrowUp', 38, true, false); press('ArrowDown', 40, false, false); press('ArrowRight', 39, true, true)}; 0");
+			pump(0.3);
 			NSTask *task = [NSTask new];
 			task.executableURL = [NSURL fileURLWithPath:@(argv[3])];
 			task.arguments = @[ @(argv[4]), @((std::string(argv[1]) + "/Contents/MacOS/breadboard-mcp").c_str()) ];
@@ -178,6 +185,17 @@ int main(int argc, char **argv) {
 			choose(second.c_str());
 			waitFor("and back", [&] { return text("patch") == second; });
 		}
+
+		// the instructions for an agent, with the user's clipboard left alone
+		js(web, "window.copies = []; document.execCommand = (what) => (window.copies.push(what + ':' + document.activeElement.value), true); 0");
+		click("#agents");
+		if (kind == "app") snapshot("-connect");
+		click("#connect [data-copy=instructions]");
+		const auto copied = js(web, "window.copies[0]");
+		CHECK(copied.rfind("copy:Connect to Breadboard", 0) == 0 && copied.find("breadboard-mcp' guide") != std::string::npos, "%s", copied.c_str());
+		js(web, "delete document.execCommand; document.querySelector('#connect details').open = true; 0");
+		if (kind == "app") snapshot("-connect-details");
+		js(web, "document.getElementById('connect').close(); 0");
 
 		// save it as a file, then upload it
 		stubSavePanel();

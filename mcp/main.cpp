@@ -27,7 +27,8 @@ const char *const kModern = "2026-07-28";
 const std::vector<std::string> kLegacy = {"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"};
 
 const char *const kInstructions =
-	"Breadboard is an audio plugin that runs Faust code live in the user's DAW or its own app. Workflow: get_code, then set_code "
+	"Breadboard is an audio plugin that runs Faust code live in the user's DAW or its own app. Start each request with get_context: "
+	"it says what the user sees and does right now, so you know what \"this\" means. Workflow: get_code, then set_code "
 	"with the whole new program and the version you read; a compile error leaves the last working patch playing, so fix it and "
 	"try again. Then use listen to check that it isn't silent, clipping or at the wrong pitch. The user hears every change at "
 	"once: keep levels moderate and feedback below 1. Look up library functions with faust_docs instead of guessing. "
@@ -43,6 +44,8 @@ const char *const kInstructions =
 const char *const kTools = R"json([
 {"name":"list_instances","title":"List open Breadboards","description":"Lists the open Breadboard windows: instance id, kind of patch (synth, effect or midi) and the kinds it accepts, host app, the running patch and its controls.",
  "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"get_context","title":"See what the user is doing","description":"Returns what the user is doing in the window right now: the selected code and the cursor's line, how long ago they typed, the error they see, the control they turned last, the dialog that is open, and whether the song plays and how fast. Lines count from 1. `version` names the code: read it with get_code if it changed.",
+ "inputSchema":{"type":"object","properties":{"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
 {"name":"get_code","title":"Read the Faust code","description":"Returns the Faust code in the editor, its version (needed by set_code), and the running patch's controls.",
  "inputSchema":{"type":"object","properties":{"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
 {"name":"set_code","title":"Replace the Faust code","description":"Replaces the whole program, compiles it and plays it at once. On a compile error returns the message; the last working patch keeps playing. Fails if the user edited the code since you read it.",
@@ -221,6 +224,7 @@ std::vector<std::string> callTool(const std::string &name, const ValueView &argu
 		if (list.size() == 0) return {"No Breadboard window is open."};
 		return {choc::json::toString(list)};
 	}
+	if (name == "get_context") return {answered(askChosen(arguments, createObject({}, "command", "context")))};
 	if (name == "get_code") {
 		auto answer = askChosen(arguments, createObject({}, "command", "get"));
 		const auto code = textOf(answer, "code");
@@ -300,9 +304,78 @@ Value handle(const std::string &method, const ValueView &params) {
 	return result;
 }
 
+// ---- the same tools as commands, for agents that have a terminal but no MCP server set up -----------------------
+
+int printGuide(const std::string &self) {
+	std::cout << "# Breadboard\n\n" << kInstructions << "\n\n"
+	          << "Run a tool with: '" << self << "' call <tool> [name=value]...\n"
+	          << "- Text is taken as it is, lists as JSON (notes=[60,64]). name=@file takes the text from a file: use it for code.\n"
+	          << "- The exit code is 1 if the tool reports an error.\n\n# Tools\n";
+	const auto tools = choc::json::parseValue(kTools);
+	for (const auto &tool : tools) {
+		std::cout << "\n## " << textOf(tool, "name") << "\n" << textOf(tool, "description") << "\n";
+		const auto properties = tool["inputSchema"]["properties"];
+		for (uint32_t i = 0; i < properties.size(); ++i) {
+			const auto p = properties.getObjectMemberAt(i);
+			std::cout << "- " << p.name << " (" << textOf(p.value, "type") << ") " << textOf(p.value, "description") << "\n";
+		}
+	}
+	return 0;
+}
+
+Value argumentsFrom(const std::string &tool, const std::vector<std::string> &words) {
+	auto out = createObject({});
+	const auto tools = choc::json::parseValue(kTools);
+	for (const auto &word : words) {
+		const auto equals = word.find('=');
+		if (equals == std::string::npos) throw ToolError{"Expected name=value, got: " + word};
+		const auto name = word.substr(0, equals);
+		auto value = word.substr(equals + 1);
+		std::string type;
+		for (const auto &t : tools)
+			if (textOf(t, "name") == tool)
+				if (const auto properties = t["inputSchema"]["properties"]; properties.hasObjectMember(name)) type = textOf(properties[name], "type");
+		if (type.empty()) throw ToolError{tool + " takes no " + name};
+		if (!value.empty() && value[0] == '@') {
+			std::ifstream in(value.substr(1), std::ios::binary);
+			if (!in) throw ToolError{"Can't read " + value.substr(1)};
+			value.assign(std::istreambuf_iterator<char>(in), {});
+		}
+		try {
+			out.setMember(name, type == "string" ? Value(value) : choc::json::parseValue(value));
+		} catch (const choc::json::ParseError &) {
+			throw ToolError{name + " must be of type " + type};
+		}
+	}
+	return out;
+}
+
+int runTool(const std::vector<std::string> &words) {
+	try {
+		for (const auto &text : callTool(words[0], argumentsFrom(words[0], {words.begin() + 1, words.end()}))) std::cout << text << "\n";
+		return 0;
+	} catch (const ToolError &e) {
+		std::cerr << e.message << "\n";
+	} catch (const Failure &e) {
+		std::cerr << e.message << "\n";
+	} catch (const std::exception &e) {
+		std::cerr << e.what() << "\n";
+	}
+	return 1;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+	const std::vector<std::string> words(argv + 1, argv + argc);
+	if (!words.empty()) {
+		if (words[0] == "guide" && words.size() == 1) return printGuide(argv[0]);
+		if (words[0] == "call" && words.size() > 1) return runTool({words.begin() + 1, words.end()});
+		std::cerr << "usage: breadboard-mcp                                 an MCP server over stdio\n"
+		             "       breadboard-mcp guide                           what the tools do\n"
+		             "       breadboard-mcp call <tool> [name=value]...     runs one tool\n";
+		return 2;
+	}
 	for (std::string line; std::getline(std::cin, line);) {
 		if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
 		auto reply = createObject({}, "jsonrpc", "2.0");
