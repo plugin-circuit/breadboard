@@ -148,7 +148,28 @@ foreach(format clap vst3 auv2 standalone)
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:breadboard-mcp> ${helper}/$<TARGET_FILE_NAME:breadboard-mcp>
 		VERBATIM)
 	set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${UI_DIST}/index.html $<TARGET_FILE:breadboard-mcp>)
+	if (APPLE) # the linker's signature doesn't cover what was added: DAWs may refuse the bundle
+		add_custom_command(TARGET ${target} POST_BUILD
+			COMMAND codesign --force --sign - ${helper}/$<TARGET_FILE_NAME:breadboard-mcp>
+			COMMAND codesign --force --sign - $<TARGET_FILE_DIR:${target}>/../..
+			VERBATIM)
+	endif()
 endforeach()
+
+if (APPLE) # cmake --build build --target install-plugins: for the DAWs of this user
+	set(user_plugins $ENV{HOME}/Library/Audio/Plug-Ins)
+	set(install_commands)
+	foreach(entry clap:CLAP vst3:VST3 component:Components)
+		string(REPLACE ":" ";" entry ${entry})
+		list(GET entry 0 suffix)
+		list(GET entry 1 folder)
+		list(APPEND install_commands
+			COMMAND ${CMAKE_COMMAND} -E rm -rf ${user_plugins}/${folder}/Breadboard.${suffix}
+			COMMAND ditto ${CMAKE_BINARY_DIR}/plugins/Breadboard.${suffix} ${user_plugins}/${folder}/Breadboard.${suffix})
+	endforeach()
+	add_custom_target(install-plugins ${install_commands} VERBATIM)
+	add_dependencies(install-plugins Breadboard_clap Breadboard_vst3 Breadboard_auv2)
+endif()
 
 # --- tests -------------------------------------------------------------------------------------------------------
 enable_testing()
@@ -174,6 +195,18 @@ target_link_libraries(breadboard-host-test PRIVATE plugincircuit-core clap)
 add_dependencies(breadboard-host-test Breadboard_clap breadboard-fixtures)
 add_test(NAME host COMMAND breadboard-host-test ${BREADBOARD_CLAP} ${FIXTURES})
 set_tests_properties(host PROPERTIES TIMEOUT 60 LABELS breadboard)
+
+if (APPLE)
+	add_executable(breadboard-au-test tests/au_test.cpp)
+	target_link_libraries(breadboard-au-test PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+	add_dependencies(breadboard-au-test Breadboard_auv2)
+	add_test(NAME au COMMAND breadboard-au-test ${CMAKE_BINARY_DIR}/plugins/Breadboard.component)
+	set_tests_properties(au PROPERTIES TIMEOUT 60 LABELS breadboard)
+	foreach(suffix clap vst3 component app)
+		add_test(NAME signature-${suffix} COMMAND codesign --verify --deep --strict ${CMAKE_BINARY_DIR}/plugins/Breadboard.${suffix})
+		set_tests_properties(signature-${suffix} PROPERTIES LABELS breadboard)
+	endforeach()
+endif()
 
 # runs the page in a window: never shown on macOS, needs a logged-in GUI session; on Linux run it under xvfb-run
 if (APPLE)

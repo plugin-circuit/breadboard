@@ -32,6 +32,9 @@ const char *nameOf(Kind kind) { return kind == Kind::Synth ? "synth" : kind == K
 // clap-wrapper's standalone, whose window has no track around it
 bool isApp(const clap_host *host) { return host->name && !std::strcmp(host->name, "CLAP-Wrapper-As-Standalone"); }
 
+// the bundle this code runs from: the host's name is the DAW's there
+bool isAudioUnit() { return platform::binary().parent_path().parent_path().parent_path().extension() == ".component"; }
+
 // who publishes, kept for the next time
 std::filesystem::path publisherFile() { return Paths::root() / "breadboard" / "publisher.json"; }
 
@@ -51,7 +54,7 @@ const clap_plugin_descriptor Plugin::descriptors[3] = {
 
 // ---- lifetime ---------------------------------------------------------------------------------------------------
 
-Plugin::Plugin(const clap_host *host, Kind home) : host_(host), home_(home), app_(home == Kind::Synth && isApp(host)) {
+Plugin::Plugin(const clap_host *host, Kind home) : host_(host), home_(home), app_(home == Kind::Synth && isApp(host)), silentOutput_(home == Kind::Midi && isAudioUnit()) {
 	plugin_ = vtable();
 	plugin_.desc = &descriptors[size_t(home)];
 	plugin_.plugin_data = this;
@@ -846,6 +849,8 @@ clap_process_status Plugin::process(const clap_process *p) {
 		preview_.render(outData[0], frames);
 		for (uint32_t c = 1; c < outChannels; ++c) std::memcpy(outData[c], outData[0], sizeof(float) * frames);
 	}
+	if (silentOutput_)
+		for (uint32_t c = 0; c < outChannels; ++c) std::memset(outData[c], 0, sizeof(float) * frames);
 	out_ = nullptr;
 
 	const float step = frames ? 1.0f / float(frames) : 0;
@@ -893,7 +898,7 @@ struct Plugin::Glue {
 			info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
 			info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
 			std::snprintf(info->name, sizeof(info->name), "%s", isInput ? "Notes" : "Notes out");
-			info->id = isInput ? 0 : 1;
+			info->id = 0; // clap-wrapper's AU looks for a note's port index among the ids
 			return true;
 		},
 	};

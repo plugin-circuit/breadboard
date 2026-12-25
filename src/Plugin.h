@@ -88,7 +88,8 @@ private:
 	const clap_host_gui *hostGui_ = nullptr;
 	const Kind home_; // the plugin the DAW inserted
 	const bool app_;
-	bool hasAudioPort(bool input) const { return input ? home_ == Kind::Effect : home_ != Kind::Midi; }
+	const bool silentOutput_; // clap-wrapper's AU takes the sample rate from an audio output, so a MIDI effect needs one there
+	bool hasAudioPort(bool input) const { return input ? home_ == Kind::Effect : home_ != Kind::Midi || silentOutput_; }
 	bool hasNotePort(bool input) const { return input ? home_ != Kind::Effect : home_ == Kind::Midi; }
 	const std::thread::id mainThread_ = std::this_thread::get_id();
 	bool active_ = false;

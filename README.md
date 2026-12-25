@@ -34,6 +34,7 @@ The window first asks what to build and starts from an example. What a patch is 
   and feeds an audio effect when you play keys. It has no audio input and no MIDI output, and its song always runs at
   120 BPM.
 - **In a DAW** the track decides what a plugin may be, so there is one plugin for each kind in the same bundle.
+  On macOS `cmake --build build --target install-plugins` puts the CLAP, VST3 and AU in your plugin folders.
 
 ## Publish
 
