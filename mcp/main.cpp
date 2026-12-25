@@ -1,7 +1,9 @@
-// breadboard-mcp: an MCP server (stdio) for any AI agent on this Mac. It holds no state: each tool call goes to an open
+// breadboard-mcp: an MCP server (stdio) for any AI agent on this computer. It holds no state: each tool call goes to an open
 // Breadboard window through its socket (src/AgentSocket.h). Speaks MCP 2026-07-28 and, for older agents, the versions
 // with an `initialize` handshake.
 #include "AgentSocket.h"
+#include "Platform.h"
+#include "core/Util.h"
 
 #include <choc/memory/choc_Base64.h>
 #include <choc/text/choc_JSON.h>
@@ -13,10 +15,17 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <mach-o/dyld.h>
+#include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#	include <fcntl.h>
+#	include <io.h>
+#	include <shellapi.h>
+#endif
+
 namespace fs = std::filesystem;
+namespace platform = breadboard::platform;
 using choc::value::createArray;
 using choc::value::createObject;
 using choc::value::Value;
@@ -150,7 +159,7 @@ std::vector<std::string> instances() {
 	const auto folder = breadboard::agent::socketFolder();
 	std::error_code ec;
 	if (!folder.empty())
-		for (const auto &entry : fs::directory_iterator(folder, ec)) out.push_back(entry.path().filename().string());
+		for (const auto &entry : fs::directory_iterator(platform::path(folder), ec)) out.push_back(platform::text(entry.path().filename()));
 	std::sort(out.begin(), out.end());
 	return out;
 }
@@ -159,16 +168,16 @@ std::vector<std::string> instances() {
 std::optional<Value> ask(const std::string &instance, const ValueView &request) {
 	namespace agent = breadboard::agent;
 	const auto path = agent::socketFolder() + "/" + instance;
-	const int fd = agent::openSocket();
 	const auto address = agent::addressOf(path);
-	if (fd < 0) return {};
+	const auto window = address ? agent::openSocket() : agent::kNoSocket;
+	if (window == agent::kNoSocket) return {};
 	std::optional<std::string> line;
-	if (connect(fd, (const sockaddr *)&address, sizeof(address)) == 0) {
-		if (agent::sendLine(fd, choc::json::toString(request))) line = agent::receiveLine(fd, 35000);
-	} else if (errno == ECONNREFUSED) {
-		unlink(path.c_str());
+	if (connect(window, (const sockaddr *)&*address, sizeof(*address)) == 0) {
+		if (agent::sendLine(window, choc::json::toString(request))) line = agent::receiveLine(window, 35000);
+	} else if (agent::refused()) {
+		agent::remove(path);
 	}
-	close(fd);
+	agent::closeSocket(window);
 	if (!line) return {};
 	return choc::json::parse(*line);
 }
@@ -201,13 +210,8 @@ std::string lower(std::string s) {
 // libfaust-wasm.data holds the libraries as plain text, each function documented as
 //   //------`(os.)sawtooth`------  then comment lines, then  //------
 std::string libraries() {
-	char buffer[4096];
-	uint32_t size = sizeof(buffer);
-	if (_NSGetExecutablePath(buffer, &size) != 0) return {};
-	const char *home = std::getenv("HOME");
-	const fs::path own = fs::path(home ? home : "") / "Library/Application Support/Plugin Circuit/breadboard/faust/libfaust-wasm.data";
-	std::error_code ec;
-	const auto shipped = fs::canonical(buffer, ec).parent_path().parent_path() / "Resources/breadboard/faust/libfaust-wasm.data";
+	const auto file = fs::path("faust") / "libfaust-wasm.data";
+	const auto own = plugincircuit::Paths::root() / "breadboard" / file, shipped = platform::resources() / file;
 	for (const auto &path : {own, shipped})
 		if (std::ifstream in{path, std::ios::binary}) return {std::istreambuf_iterator<char>(in), {}};
 	return {};
@@ -429,7 +433,7 @@ Value argumentsFrom(const std::string &tool, const std::vector<std::string> &wor
 				if (const auto properties = t["inputSchema"]["properties"]; properties.hasObjectMember(name)) type = textOf(properties[name], "type");
 		if (type.empty()) throw ToolError{tool + " takes no " + name};
 		if (!value.empty() && value[0] == '@') {
-			std::ifstream in(value.substr(1), std::ios::binary);
+			std::ifstream in(platform::path(value.substr(1)), std::ios::binary);
 			if (!in) throw ToolError{"Can't read " + value.substr(1)};
 			value.assign(std::istreambuf_iterator<char>(in), {});
 		}
@@ -451,11 +455,11 @@ int runTool(const std::vector<std::string> &words) {
 			}
 			std::vector<uint8_t> data;
 			std::error_code ec;
-			const auto file = fs::temp_directory_path(ec) / ("breadboard-" + std::to_string(getpid()) + ".png");
+			const auto file = fs::temp_directory_path(ec) / ("breadboard-" + std::to_string(platform::processId()) + ".png");
 			std::ofstream out(file, std::ios::binary);
 			if (!choc::base64::decodeToContainer(data, block.text) || !out.write(reinterpret_cast<const char *>(data.data()), std::streamsize(data.size())))
-				throw ToolError{"The picture couldn't be saved to " + file.string()};
-			std::cout << "Saved to " << file.string() << "\n";
+				throw ToolError{"The picture couldn't be saved to " + platform::text(file)};
+			std::cout << "Saved to " << platform::text(file) << "\n";
 		}
 		return 0;
 	} catch (const ToolError &e) {
@@ -471,9 +475,22 @@ int runTool(const std::vector<std::string> &words) {
 } // namespace
 
 int main(int argc, char **argv) {
+#if defined(_WIN32)
+	// UTF-8 in and out, and no translated line ends: the protocol is lines of JSON
+	for (auto *stream : {stdin, stdout, stderr}) _setmode(_fileno(stream), _O_BINARY);
+	SetConsoleOutputCP(CP_UTF8);
+	(void)argv;
+	std::vector<std::string> words;
+	LPWSTR *wide = CommandLineToArgvW(GetCommandLineW(), &argc);
+	for (int i = 0; wide && i < argc; ++i) words.push_back(platform::text(wide[i]));
+	const std::string self = words.empty() ? "breadboard-mcp" : words[0];
+	if (!words.empty()) words.erase(words.begin());
+#else
+	const std::string self = argv[0];
 	const std::vector<std::string> words(argv + 1, argv + argc);
+#endif
 	if (!words.empty()) {
-		if (words[0] == "guide" && words.size() == 1) return printGuide(argv[0]);
+		if (words[0] == "guide" && words.size() == 1) return printGuide(self);
 		if (words[0] == "call" && words.size() > 1) return runTool({words.begin() + 1, words.end()});
 		std::cerr << "usage: breadboard-mcp                                 an MCP server over stdio\n"
 		             "       breadboard-mcp guide                           what the tools do\n"

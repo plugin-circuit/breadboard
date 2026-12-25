@@ -1,21 +1,14 @@
 #include "Editor.h"
 
+#include "Page.h"
 #include "Plugin.h"
-#include "core/Util.h"
 
 #include <choc/gui/choc_MessageLoop.h>
-#include <choc/gui/choc_WebView.h>
-#include <choc/text/choc_StringUtilities.h>
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 
-#include <algorithm>
 #include <cstring>
-#include <dlfcn.h>
-#include <fstream>
-#include <iterator>
-#include <random>
 
 @interface BreadboardContainerView : NSView
 @end
@@ -27,56 +20,7 @@
 
 namespace breadboard {
 
-namespace fs = std::filesystem;
-
 namespace {
-
-// <bundle>/Contents/Resources/breadboard, from wherever this code was loaded
-fs::path pageFolder() {
-	static const char anchor = 0;
-	Dl_info info{};
-	if (!dladdr(&anchor, &info) || !info.dli_fname) return {};
-	return fs::path(info.dli_fname).parent_path().parent_path() / "Resources" / "breadboard";
-}
-
-const char *mimeType(const fs::path &file) {
-	const auto ext = file.extension();
-	if (ext == ".html") return "text/html";
-	if (ext == ".js") return "text/javascript";
-	if (ext == ".css") return "text/css";
-	if (ext == ".wasm") return "application/wasm";
-	return "application/octet-stream";
-}
-
-using Resource = choc::ui::WebView::Options::Resource;
-
-std::optional<Resource> readFile(const fs::path &file) {
-	std::ifstream in(file, std::ios::binary);
-	if (!in) return {};
-	Resource r;
-	r.data.assign(std::istreambuf_iterator<char>(in), {});
-	r.mimeType = mimeType(file);
-	return r;
-}
-
-std::optional<Resource> serve(std::string path) {
-	path = path.substr(0, path.find_first_of("?#"));
-	const auto relative = fs::path(path == "/" ? "index.html" : path.substr(path.find_first_not_of('/'))).lexically_normal();
-	if (relative.empty() || *relative.begin() == "..") return {};
-	// the user's own build of Faust goes first (LGPL-2.1: it's replaceable without touching our signed bundle)
-	if (*relative.begin() == "faust")
-		if (auto own = readFile(plugincircuit::Paths::root() / "breadboard" / relative)) return own;
-	return readFile(pageFolder() / relative);
-}
-
-// A custom interface runs in a frame of the page, and WebKit lets every frame post to the native side. So the page itself
-// gets a secret in its HTML, which the frame can't read, and only requests that carry it are answered.
-std::string makeToken() {
-	std::random_device random;
-	std::string token;
-	for (int i = 0; i < 8; ++i) token += choc::text::createHexString(uint32_t(random()), 8);
-	return token;
-}
 
 class MacEditor final : public Editor {
 public:
@@ -89,27 +33,8 @@ public:
 	}
 
 	bool create() {
-		choc::ui::WebView::Options options;
-		options.acceptsFirstMouseClick = true;
-		options.transparentBackground = true;
-		options.fetchResource = [this](const std::string &path) {
-			auto resource = serve(path);
-			if (resource && resource->mimeType == "text/html") {
-				static constexpr std::string_view kPlace = "BREADBOARD_TOKEN";
-				const auto at = std::search(resource->data.begin(), resource->data.end(), kPlace.begin(), kPlace.end());
-				if (at != resource->data.end()) {
-					const auto next = resource->data.erase(at, at + std::ptrdiff_t(kPlace.size()));
-					resource->data.insert(next, token.begin(), token.end());
-				}
-			}
-			return resource;
-		};
-		web = std::make_unique<choc::ui::WebView>(options);
-		if (!web->loadedOK()) return false;
-		web->bind("breadboardRequest", [this](const choc::value::ValueView &args) -> choc::value::Value {
-			if (!args.isArray() || args.size() < 3 || !args[0].isString() || args[2].getWithDefault<std::string>("") != token) return {};
-			return plugin.request(args[0].getWithDefault<std::string>(""), args[1]);
-		});
+		web = makePage(plugin);
+		if (!web) return false;
 		container = [[BreadboardContainerView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
 		container.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 		container.wantsLayer = YES;
@@ -172,7 +97,6 @@ public:
 
 private:
 	Plugin &plugin;
-	const std::string token = makeToken();
 	std::unique_ptr<choc::ui::WebView> web;
 	BreadboardContainerView *container = nil;
 	choc::messageloop::Timer timer;
@@ -180,6 +104,8 @@ private:
 };
 
 } // namespace
+
+const char *Editor::windowApi() { return CLAP_WINDOW_API_COCOA; }
 
 std::unique_ptr<Editor> Editor::create(Plugin &plugin) {
 	auto editor = std::make_unique<MacEditor>(plugin);

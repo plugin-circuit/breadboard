@@ -1,7 +1,7 @@
 name: build_test
 
 # Build and test on every push and pull request, with plugin-circuit/ci-actions (pinned).
-# The page and the plugin formats are built on macOS, the only platform with an editor so far.
+# The page, the plugin formats and all tests, with the window (on Linux under Xvfb), on macOS, Linux and Windows.
 
 on:
   workflow_dispatch:
@@ -30,6 +30,10 @@ jobs:
         include:
           - name: macOS-arm64
             os: macos-15
+          - name: Linux-x86_64
+            os: ubuntu-24.04
+          - name: Windows-x86_64
+            os: windows-2022
     steps:
       - uses: actions/checkout@v4
       # plugincircuit-core, which hosts the compiled patches
@@ -41,14 +45,29 @@ jobs:
         with:
           bun-version-file: ui/package.json
       - name: check the page's code
+        if: startsWith(matrix.name, 'macOS')
         working-directory: ui
         run: bun install --frozen-lockfile && bun run check
       - uses: plugin-circuit/ci-actions/setup-build-tools@v0.1.2
+      - name: the window's and the app's libraries (Linux)
+        if: startsWith(matrix.name, 'Linux')
+        run: sudo apt-get install -y libwebkit2gtk-4.1-dev libgtkmm-3.0-dev libasound2-dev libpulse-dev xvfb
       - uses: plugin-circuit/ci-actions/cache-deps@v0.1.2
       - uses: plugin-circuit/ci-actions/cmake-build@v0.1.2
         with:
           BUILD_TYPE: RelWithDebInfo
           CMAKE_BUILD_ARGS: -DBREADBOARD_PLUGIN_SOURCE_DIR=${{ github.workspace }}/plugin
+          KEEP_GOING: true
       # only our own tests: the plugin repo's run in its own workflow
       - name: test
-        run: ctest --test-dir build -L breadboard --output-on-failure
+        shell: bash
+        run: ${{ startsWith(matrix.name, 'Linux') && 'xvfb-run -a -s "-screen 0 1280x1024x24"' || '' }} ctest --test-dir build -L breadboard --output-on-failure
+      - name: upload the plugins and the tests' pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Breadboard-${{ matrix.name }}
+          path: |
+            build/plugins/
+            build/*.png
+          retention-days: 14

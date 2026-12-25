@@ -5,6 +5,7 @@
 #include <choc/text/choc_JSON.h>
 
 #include <chrono>
+#include <utility>
 
 namespace breadboard {
 
@@ -12,11 +13,13 @@ AgentServer::AgentServer() {
 	static std::atomic<int> counter{0};
 	const auto folder = agent::socketFolder();
 	if (folder.empty()) return;
-	path_ = folder + "/" + std::to_string(getpid()) + "-" + std::to_string(++counter);
-	unlink(path_.c_str()); // left by a crashed process that had our number
-	listener_ = agent::openSocket();
+	path_ = folder + "/" + std::to_string(platform::processId()) + "-" + std::to_string(++counter);
+	agent::remove(path_); // left by a crashed process that had our number
 	const auto address = agent::addressOf(path_);
-	if (listener_ < 0 || bind(listener_, (const sockaddr *)&address, sizeof(address)) != 0 || listen(listener_, 8) != 0) return;
+	const auto listener = address ? agent::openSocket() : agent::kNoSocket;
+	if (listener == agent::kNoSocket) return;
+	listener_ = std::uintptr_t(listener) + 1;
+	if (bind(listener, (const sockaddr *)&*address, sizeof(*address)) != 0 || listen(listener, 8) != 0) return;
 	thread_ = std::thread([this] { run(); });
 }
 
@@ -27,20 +30,20 @@ AgentServer::~AgentServer() {
 	}
 	answered_.notify_all();
 	if (thread_.joinable()) thread_.join();
-	if (listener_ >= 0) close(listener_);
-	if (!path_.empty()) unlink(path_.c_str());
+	if (listener_) agent::closeSocket(agent::Socket(listener_ - 1));
+	if (!path_.empty()) agent::remove(path_);
 }
 
 void AgentServer::run() {
+	const auto listener = agent::Socket(listener_ - 1);
 	while (!stop_) {
-		pollfd p{listener_, POLLIN, 0};
-		if (poll(&p, 1, 100) <= 0) continue;
-		const int fd = accept(listener_, nullptr, nullptr);
-		if (fd < 0) continue;
-		const int on = 1;
-		setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
-		if (const auto request = agent::receiveLine(fd, 1000)) agent::sendLine(fd, answerFor(*request));
-		close(fd);
+		pollfd p{listener, POLLIN, 0};
+		if (agent::waitFor(&p, 100) <= 0) continue;
+		const auto peer = accept(listener, nullptr, nullptr);
+		if (peer == agent::kNoSocket) continue;
+		agent::quietly(peer);
+		if (const auto request = agent::receiveLine(peer, 1000)) agent::sendLine(peer, answerFor(*request));
+		agent::closeSocket(peer);
 	}
 }
 

@@ -1,11 +1,12 @@
 #include "Patch.h"
 
+#include "Platform.h"
+
 #include "core/Util.h"
 
 #include <algorithm>
 #include <cmath>
 #include <fstream>
-#include <unistd.h>
 
 namespace breadboard {
 
@@ -46,15 +47,15 @@ void assignSlots(std::vector<Control> &controls, SlotMap &map) {
 std::shared_ptr<WclapModule> openModule(const std::vector<uint8_t> &module, std::string &error) {
 	static std::atomic<uint64_t> counter{0};
 	std::error_code ec;
-	const auto dir = fs::temp_directory_path(ec) / ("breadboard-" + std::to_string(getpid()) + "-" +
+	const auto dir = fs::temp_directory_path(ec) / ("breadboard-" + std::to_string(platform::processId()) + "-" +
 	                                                std::to_string(uintptr_t(&counter)) + "-" + std::to_string(counter++));
 	fs::create_directories(dir, ec);
 	std::ofstream file(dir / "module.wasm", std::ios::binary);
 	file.write((const char *)module.data(), std::streamsize(module.size()));
 	file.close();
 	std::shared_ptr<WclapModule> opened;
-	if (file) opened = WclapLibrary::open(dir.string(), "", error);
-	else error = "Can't write to " + dir.string();
+	if (file) opened = WclapLibrary::open(platform::text(dir), "", error);
+	else error = "Can't write to " + platform::text(dir);
 	fs::remove_all(dir, ec);
 	return opened;
 }

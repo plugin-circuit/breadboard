@@ -501,11 +501,12 @@ const published = setUpPublishing(hello, {
 })
 
 const dialog = byId<HTMLDialogElement>("connect")
-const command = `'${hello.helper.replaceAll("'", "'\\''")}'`
+const windows = navigator.platform.startsWith("Win")
+const command = windows ? `"${hello.helper}"` : `'${hello.helper.replaceAll("'", "'\\''")}'`
 byId("instructions").textContent =
-  `Connect to Breadboard, the window where I'm writing an audio plugin in Faust on this Mac.
+  `Connect to Breadboard, the window where I'm writing an audio plugin in Faust on this computer.
 
-1. Run this in a terminal and read what it prints. It explains the tools:
+1. Run this in a terminal and read what it prints. It explains the tools${windows ? " (in PowerShell, put & in front of each command)" : ""}:
    ${command} guide
 2. See what I'm doing, then read my code:
    ${command} call get_context

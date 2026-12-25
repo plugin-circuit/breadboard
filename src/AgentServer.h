@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -25,7 +26,7 @@ private:
 	std::string answerFor(const std::string &request);
 
 	std::string path_;
-	int listener_ = -1;
+	std::uintptr_t listener_ = 0; // the socket + 1: this header stays free of <winsock2.h>
 	std::atomic<bool> stop_{false};
 	std::thread thread_;
 	std::mutex mutex_;

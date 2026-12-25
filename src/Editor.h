@@ -1,5 +1,5 @@
 #pragma once
-// The plugin's window: a webview showing the page in Resources/breadboard, which holds the code editor and the Faust
+// The plugin's window: a webview showing the page in platform::resources(), which holds the code editor and the Faust
 // compiler. Main thread only.
 #include <clap/clap.h>
 
@@ -17,10 +17,12 @@ class Editor {
 public:
 	virtual ~Editor() = default;
 	static std::unique_ptr<Editor> create(Plugin &plugin); // nullptr if the webview doesn't start
+	static const char *windowApi();                         // CLAP_WINDOW_API_...
 
 	virtual bool setParent(const clap_window *window) = 0;
 	virtual void setSize(uint32_t w, uint32_t h) = 0;
 	virtual void setVisible(bool visible) = 0;
+	virtual void pump() {} // Linux: from the host's timer, runs the window's events
 
 	// Asks where to save. `done` gets an error, or the path, or neither when the user cancelled; not called once the
 	// window is gone.

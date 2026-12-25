@@ -1,5 +1,6 @@
 // Run by breadboard-editor-test, which holds a Breadboard window open: bun mcp.test.ts <breadboard-mcp>
 import { strict as assert } from "node:assert"
+import { tmpdir } from "node:os"
 
 type Json = { [key: string]: any }
 const helper = process.argv[2] ?? ""
@@ -99,7 +100,7 @@ for (const wrong of [["nope"], ["get_code", "code=x"], ["set_control", "name=Res
   assert.ok(exitCode === 1 && !out && problem, wrong.join(" "))
 }
 assert.equal(command("nonsense").exitCode, 2)
-const file = `${process.env.TMPDIR ?? "/tmp"}/breadboard-mcp-test-${process.pid}.dsp`
+const file = `${tmpdir()}/breadboard-mcp-test-${process.pid}.dsp`
 await Bun.write(file, `${await Bun.file(`${import.meta.dir}/../ui/examples/ladder.dsp`).text()}// é "quoted"\n`)
 assert.equal(command("call", "set_code", own, `code=@${file}`, `version=${version}`).exitCode, 0)
 await Bun.file(file).delete()
@@ -195,7 +196,7 @@ attempt("parent", () => parent.document.body)
 attempt("storage", () => localStorage.length)
 attempt("fetch", () => fetch("/index.html"))
 attempt("network", () => fetch("https://example.invalid/"))
-const native = window.webkit?.messageHandlers?.external
+const native = window.webkit?.messageHandlers?.external ?? window.chrome?.webview
 for (const token of [undefined, "", "BREADBOARD_TOKEN"])
   native?.postMessage(JSON.stringify({ fn: "breadboardRequest", id: 1, params: ["draft", { source: "stolen" }, token] }))
 native?.postMessage(JSON.stringify({ fn: "breadboardRequest", id: 1, params: ["note", { key: 60, velocity: 1, on: true }] }))

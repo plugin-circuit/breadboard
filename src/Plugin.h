@@ -100,6 +100,7 @@ private:
 	SlotMap slots_;
 	std::array<std::atomic<double>, kNumSlots> slotValues_{}; // normalized, also for parameters without a control
 	std::string draft_, error_;
+	clap_id pumpTimer_ = CLAP_INVALID_ID; // Linux: the host's, for the window
 	std::string ui_, view_ = "generic", visual_ = "off"; // State.h
 	bool opened_ = false; // the page was shown before
 	uint64_t revision_ = 1; // the DAW loaded a state: the page shows its code

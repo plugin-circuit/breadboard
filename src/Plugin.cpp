@@ -1,5 +1,7 @@
 #include "Plugin.h"
 
+#include "Platform.h"
+
 #include "core/Util.h"
 
 #include <choc/memory/choc_Base64.h>
@@ -10,7 +12,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -36,16 +37,6 @@ std::filesystem::path publisherFile() { return Paths::root() / "breadboard" / "p
 
 constexpr clap_plugin_descriptor describe(const char *id, const char *name, const char *text, const char *const *features) {
 	return {CLAP_VERSION_INIT, id, name, "Plugin Circuit", "", "", "", BREADBOARD_VERSION, text, features};
-}
-
-// breadboard-mcp, next to this binary in the bundle
-std::string helperPath() {
-	static const char anchor = 0;
-	Dl_info info{};
-	if (!dladdr(&anchor, &info) || !info.dli_fname) return {};
-	std::error_code ec;
-	const auto binary = std::filesystem::absolute(info.dli_fname, ec);
-	return (binary.parent_path() / "breadboard-mcp").lexically_normal().string();
 }
 
 constexpr float kCeiling = 2.0f; // +6 dBFS: feedback gone wrong while live coding stays bearable
@@ -364,7 +355,7 @@ choc::value::Value Plugin::request(const std::string &command, const choc::value
 
 	if (command == "poll") return poll(args);
 	if (command == "hello") {
-		return choc::value::createObject({}, "home", std::string(nameOf(home_)), "app", app_, "firstTime", !std::exchange(opened_, true), "source", draft_, "interface", describeInterface(), "helper", helperPath(), "compiled",
+		return choc::value::createObject({}, "home", std::string(nameOf(home_)), "app", app_, "firstTime", !std::exchange(opened_, true), "source", draft_, "interface", describeInterface(), "helper", platform::text(platform::helper()), "compiled",
 		                                 latest_ ? latest_->source : std::string(), "revision", int64_t(revision_), "version",
 		                                 std::string(BREADBOARD_VERSION), "api", Paths::apiBase(), "publisher", publisher());
 	}
@@ -929,19 +920,31 @@ struct Plugin::Glue {
 		.get = [](const clap_plugin *p) -> uint32_t { return of(p).tail_.load(std::memory_order_relaxed); },
 	};
 	static constexpr clap_plugin_gui gui = {
-		.is_api_supported = [](const clap_plugin *, const char *api, bool floating) { return !floating && !std::strcmp(api, CLAP_WINDOW_API_COCOA); },
+		.is_api_supported = [](const clap_plugin *, const char *api, bool floating) { return !floating && !std::strcmp(api, Editor::windowApi()); },
 		.get_preferred_api = [](const clap_plugin *, const char **api, bool *floating) {
-			*api = CLAP_WINDOW_API_COCOA;
+			*api = Editor::windowApi();
 			*floating = false;
 			return true;
 		},
 		.create = [](const clap_plugin *p, const char *api, bool floating) {
-			if (floating || std::strcmp(api, CLAP_WINDOW_API_COCOA) != 0) return false;
+			if (floating || std::strcmp(api, Editor::windowApi()) != 0) return false;
 			of(p).editor_ = Editor::create(of(p));
 			if (of(p).editor_) of(p).agent_ = std::make_unique<AgentServer>();
+#if defined(__linux__)
+			const auto *timers = static_cast<const clap_host_timer_support *>(of(p).host_->get_extension(of(p).host_, CLAP_EXT_TIMER_SUPPORT));
+			if (of(p).editor_ && (!timers || !timers->register_timer(of(p).host_, 16, &of(p).pumpTimer_))) {
+				of(p).agent_.reset();
+				of(p).editor_.reset(); // nothing would ever draw it
+			}
+#endif
 			return of(p).editor_ != nullptr;
 		},
 		.destroy = [](const clap_plugin *p) {
+#if defined(__linux__)
+			if (of(p).editor_)
+				if (const auto *timers = static_cast<const clap_host_timer_support *>(of(p).host_->get_extension(of(p).host_, CLAP_EXT_TIMER_SUPPORT)))
+					timers->unregister_timer(of(p).host_, of(p).pumpTimer_);
+#endif
 			of(p).agent_.reset();
 			of(p).agentForPage_.reset();
 			of(p).upload_.reset();
@@ -983,7 +986,16 @@ struct Plugin::Glue {
 		},
 	};
 
+	static constexpr clap_plugin_timer_support timer = {
+		.on_timer = [](const clap_plugin *p, clap_id) {
+			if (of(p).editor_) of(p).editor_->pump();
+		},
+	};
+
 	static const void *extension(const clap_plugin *, const char *id) {
+#if defined(__linux__)
+		if (!std::strcmp(id, CLAP_EXT_TIMER_SUPPORT)) return &timer;
+#endif
 		if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &audioPorts;
 		if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &notePorts;
 		if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &params;

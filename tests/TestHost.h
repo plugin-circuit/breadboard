@@ -7,38 +7,90 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dlfcn.h>
-#include <execinfo.h>
 #include <mutex>
-#include <pthread.h>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
-// macOS calls this for every allocation in the process: how we see one on the audio thread
-extern "C" void (*malloc_logger)(uint32_t type, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t);
-inline std::atomic<pthread_t> processing[4]; // one per host: the thread inside process(); not a thread_local, whose first use allocates
+#include <algorithm>
+#include <cmath>
+#if defined(_WIN32)
+#	ifndef NOMINMAX
+#		define NOMINMAX
+#	endif
+#	include <windows.h>
+#else
+#	include <dlfcn.h>
+#	include <execinfo.h>
+#	include <pthread.h>
+#endif
+
 inline std::atomic<int> audioAllocations{0};
 inline void *firstStack[40];
 inline int firstStackSize = 0;
+#if defined(_WIN32) // not watched there
+inline void nowProcessing(int, bool) {}
+inline void countAudioAllocations() {}
+#else
+inline std::atomic<pthread_t> processing[4]; // one per host: the thread inside process(); not a thread_local, whose first use allocates
+inline void nowProcessing(int number, bool on) { processing[number] = on ? pthread_self() : pthread_t{}; }
+inline void allocated() {
+	for (auto &thread : processing)
+		if (thread.load() == pthread_self()) {
+			if (audioAllocations++ == 0) firstStackSize = backtrace(firstStack, 40);
+			return;
+		}
+}
+#	if defined(__APPLE__)
+// macOS calls this for every allocation in the process: how we see one on the audio thread
+extern "C" void (*malloc_logger)(uint32_t type, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t);
 inline void countAudioAllocations() {
 	malloc_logger = [](uint32_t type, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t) {
-		if (!(type & 2)) return; // 2: an allocation (4: a free)
-		for (auto &thread : processing)
-			if (thread.load() == pthread_self()) {
-				if (audioAllocations++ == 0) firstStackSize = backtrace(firstStack, 40);
-				return;
-			}
+		if (type & 2) allocated(); // 2: an allocation (4: a free)
 	};
 }
+#	else
+// glibc lets a program replace malloc for everything it loads; each test is one source file, so this may be here
+inline std::atomic<bool> counting{false};
+extern "C" {
+void *__libc_malloc(size_t);
+void *__libc_calloc(size_t, size_t);
+void *__libc_realloc(void *, size_t);
+void *malloc(size_t n) {
+	if (counting) allocated();
+	return __libc_malloc(n);
+}
+void *calloc(size_t n, size_t size) {
+	if (counting) allocated();
+	return __libc_calloc(n, size);
+}
+void *realloc(void *p, size_t n) {
+	if (counting) allocated();
+	return __libc_realloc(p, n);
+}
+}
+inline void countAudioAllocations() {
+	backtrace(firstStack, 1); // it loads a library the first time
+	counting = true;
+}
+#	endif
+#endif
 
-// Each audio thread gets one: wclap-bridge's thread_local, which macOS allocates on the thread's first call into a WCLAP.
+// Each audio thread gets them once: wclap-bridge's thread_local, which the system allocates on the thread's first call into
+// a WCLAP. glibc may make its list of such blocks longer first.
+#if defined(__linux__)
+inline constexpr int kPerThread = 2;
+#else
+inline constexpr int kPerThread = 1;
+#endif
 inline int audioThreads = 0;
 inline void checkAudioAllocations() {
-	if (audioAllocations <= audioThreads) return;
+	if (audioAllocations <= kPerThread * audioThreads) return;
 	std::fprintf(stderr, "FAILED: %d allocations on %d audio threads, the first:\n", audioAllocations.load(), audioThreads);
+#if !defined(_WIN32)
 	backtrace_symbols_fd(firstStack, firstStackSize, 2);
+#endif
 	std::_Exit(1);
 }
 
@@ -82,13 +134,37 @@ struct TestHost {
 
 	static const clap_plugin_entry *entry(const std::string &bundle) {
 		static const clap_plugin_entry *loaded = [&] {
+#if defined(_WIN32)
+			HMODULE lib = LoadLibraryA(bundle.c_str());
+			CHECK(lib, "error %lu", GetLastError());
+			auto *e = (const clap_plugin_entry *)GetProcAddress(lib, "clap_entry");
+#else
+#	if defined(__APPLE__)
 			void *lib = dlopen((bundle + "/Contents/MacOS/Breadboard").c_str(), RTLD_NOW);
+#	else
+			void *lib = dlopen(bundle.c_str(), RTLD_NOW);
+#	endif
 			CHECK(lib, "%s", dlerror());
 			auto *e = (const clap_plugin_entry *)dlsym(lib, "clap_entry");
+#endif
 			CHECK(e && e->init(bundle.c_str()));
 			return e;
 		}();
 		return loaded;
+	}
+
+	// the host's timers (clap.timer-support), all at 60 Hz
+	struct Timer {
+		TestHost *host;
+		clap_id id;
+	};
+	static inline std::vector<Timer> timers;
+	static void runTimers() {
+		static auto last = std::chrono::steady_clock::now();
+		if (std::chrono::steady_clock::now() - last < std::chrono::milliseconds(16)) return;
+		last = std::chrono::steady_clock::now();
+		for (const auto &t : std::vector<Timer>(timers))
+			if (const auto *ext = (const clap_plugin_timer_support *)t.host->plugin->get_extension(t.host->plugin, CLAP_EXT_TIMER_SUPPORT)) ext->on_timer(t.host->plugin, t.id);
 	}
 
 	const std::string kind; // synth, fx or midi, or app: the synth as the standalone app runs it
@@ -99,8 +175,19 @@ struct TestHost {
 			.clear = [](const clap_host *, clap_id, clap_param_clear_flags) {},
 			.request_flush = [](const clap_host *) {},
 		};
+		static constexpr clap_host_timer_support hostTimers = {
+			.register_timer = [](const clap_host *h, uint32_t, clap_id *id) {
+				static clap_id next = 0;
+				timers.push_back({&of(h), *id = next++});
+				return true;
+			},
+			.unregister_timer = [](const clap_host *, clap_id id) {
+				timers.erase(std::remove_if(timers.begin(), timers.end(), [&](const Timer &t) { return t.id == id; }), timers.end());
+				return true;
+			},
+		};
 		host = {CLAP_VERSION_INIT, this, app ? "CLAP-Wrapper-As-Standalone" : "test", "test", "", "1",
-		        [](const clap_host *, const char *id) -> const void * { return !std::strcmp(id, CLAP_EXT_PARAMS) ? &hostParams : nullptr; },
+		        [](const clap_host *, const char *id) -> const void * { return !std::strcmp(id, CLAP_EXT_PARAMS) ? (const void *)&hostParams : !std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) ? &hostTimers : nullptr; },
 		        [](const clap_host *) {}, [](const clap_host *) {}, [](const clap_host *h) { of(h).callback = true; }};
 		auto *factory = (const clap_plugin_factory *)entry(bundle)->get_factory(CLAP_PLUGIN_FACTORY_ID);
 		plugin = factory->create_plugin(factory, &host, ("studio.plugincircuit.breadboard." + (app ? "synth" : kind)).c_str());
@@ -176,9 +263,9 @@ struct TestHost {
 			transport.song_pos_beats = clap_beattime(double(position) / kRate * 2 * CLAP_BEATTIME_FACTOR);
 			if (midi) std::memset(out, 0, sizeof(out));
 			clap_process p{-1, kFrames, playing ? &transport : nullptr, fx ? &inBuffer : nullptr, midi ? nullptr : &outBuffer, fx ? 1u : 0u, midi ? 0u : 1u, &inEvents, &outEvents};
-			processing[number] = pthread_self();
+			nowProcessing(number, true);
 			plugin->process(plugin, &p);
-			processing[number] = nullptr;
+			nowProcessing(number, false);
 			{
 				std::lock_guard lock(mutex);
 				sent.insert(sent.end(), s.begin(), s.end());
