@@ -1,0 +1,328 @@
+// breadboard-mcp: an MCP server (stdio) for any AI agent on this Mac. It holds no state: each tool call goes to an open
+// Breadboard window through its socket (src/AgentSocket.h). Speaks MCP 2026-07-28 and, for older agents, the versions
+// with an `initialize` handshake.
+#include "AgentSocket.h"
+
+#include <choc/text/choc_JSON.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <mach-o/dyld.h>
+#include <vector>
+
+namespace fs = std::filesystem;
+using choc::value::createArray;
+using choc::value::createObject;
+using choc::value::Value;
+using choc::value::ValueView;
+
+namespace {
+
+const char *const kModern = "2026-07-28";
+const std::vector<std::string> kLegacy = {"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"};
+
+const char *const kInstructions =
+	"Breadboard is an audio plugin that runs Faust code live in the user's DAW or its own app. Workflow: get_code, then set_code "
+	"with the whole new program and the version you read; a compile error leaves the last working patch playing, so fix it and "
+	"try again. Then use listen to check that it isn't silent, clipping or at the wrong pitch. The user hears every change at "
+	"once: keep levels moderate and feedback below 1. Look up library functions with faust_docs instead of guessing. "
+	"Instruments: declare options \"[nvoices:8]\"; and use controls named freq, gain and gate. Other sliders become DAW "
+	"parameters; keep their names so automation survives.";
+
+// The tools, as tools/list returns them
+const char *const kTools = R"json([
+{"name":"list_instances","title":"List open Breadboards","description":"Lists the open Breadboard windows: instance id, instrument or effect, host app, the running patch and its controls.",
+ "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"get_code","title":"Read the Faust code","description":"Returns the Faust code in the editor, its version (needed by set_code), and the running patch's controls.",
+ "inputSchema":{"type":"object","properties":{"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"set_code","title":"Replace the Faust code","description":"Replaces the whole program, compiles it and plays it at once. On a compile error returns the message; the last working patch keeps playing. Fails if the user edited the code since you read it.",
+ "inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"The complete Faust program"},"version":{"type":"string","description":"The version returned by get_code or the last set_code"},"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"required":["code","version"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}},
+{"name":"set_control","title":"Turn a control","description":"Sets one of the running patch's controls, as if the user turned it.",
+ "inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The control's name, from get_code"},"value":{"type":"number","description":"In the control's own range"},"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"required":["name","value"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
+{"name":"listen","title":"Measure the sound","description":"Records the plugin's live output and measures it: peak and RMS level, clipping, DC offset, spectral centroid and the strongest frequencies. For an instrument pass MIDI notes to play meanwhile (the user hears them). An effect is measured on whatever the host plays into it.",
+ "inputSchema":{"type":"object","properties":{"seconds":{"type":"number","minimum":0.2,"maximum":10,"default":1},"notes":{"type":"array","items":{"type":"integer","minimum":0,"maximum":127},"maxItems":16,"description":"MIDI note numbers, 60 is middle C (261.6 Hz)"},"instance":{"type":"string","description":"From list_instances. Optional when one window is open."}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
+{"name":"faust_docs","title":"Search the Faust libraries","description":"Searches the documentation of the Faust standard libraries Breadboard compiles with. Use a function name (moog_vcf, os.sawtooth) or words (stereo reverb).",
+ "inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}
+])json";
+
+struct Failure {
+	int code;
+	std::string message;
+	Value data;
+};
+struct ToolError {
+	std::string message;
+};
+
+std::string textOf(const ValueView &object, const char *name) {
+	return object.isObject() && object.hasObjectMember(name) ? object[name].getWithDefault<std::string>("") : std::string();
+}
+
+// ---- the windows ------------------------------------------------------------------------------------------------
+
+std::vector<std::string> instances() {
+	std::vector<std::string> out;
+	const auto folder = breadboard::agent::socketFolder();
+	std::error_code ec;
+	if (!folder.empty())
+		for (const auto &entry : fs::directory_iterator(folder, ec)) out.push_back(entry.path().filename().string());
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+// Asks one window. Nothing if it is gone (its process crashed: the socket is removed).
+std::optional<Value> ask(const std::string &instance, const ValueView &request) {
+	namespace agent = breadboard::agent;
+	const auto path = agent::socketFolder() + "/" + instance;
+	const int fd = agent::openSocket();
+	const auto address = agent::addressOf(path);
+	if (fd < 0) return {};
+	std::optional<std::string> line;
+	if (connect(fd, (const sockaddr *)&address, sizeof(address)) == 0) {
+		if (agent::sendLine(fd, choc::json::toString(request))) line = agent::receiveLine(fd, 35000);
+	} else if (errno == ECONNREFUSED) {
+		unlink(path.c_str());
+	}
+	close(fd);
+	if (!line) return {};
+	return choc::json::parse(*line);
+}
+
+Value askChosen(const ValueView &arguments, const ValueView &request) {
+	auto instance = textOf(arguments, "instance");
+	const auto open = instances();
+	if (instance.empty()) {
+		std::vector<std::string> alive;
+		for (const auto &i : open)
+			if (ask(i, createObject({}, "command", "describe"))) alive.push_back(i);
+		if (alive.empty()) throw ToolError{"No Breadboard window is open. Ask the user to open Breadboard's window in their DAW, or the Breadboard app."};
+		if (alive.size() > 1) throw ToolError{"Several Breadboard windows are open: call list_instances and pass `instance`."};
+		instance = alive[0];
+	} else if (std::find(open.begin(), open.end(), instance) == open.end()) { // also keeps paths out
+		throw ToolError{"There is no open instance \"" + instance + "\". Call list_instances."};
+	}
+	auto answer = ask(instance, request);
+	if (!answer) throw ToolError{"Breadboard closed before it answered"};
+	return std::move(*answer);
+}
+
+// ---- the Faust libraries' documentation -------------------------------------------------------------------------
+
+std::string lower(std::string s) {
+	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+	return s;
+}
+
+// libfaust-wasm.data holds the libraries as plain text, each function documented as
+//   //------`(os.)sawtooth`------  then comment lines, then  //------
+std::string libraries() {
+	char buffer[4096];
+	uint32_t size = sizeof(buffer);
+	if (_NSGetExecutablePath(buffer, &size) != 0) return {};
+	const char *home = std::getenv("HOME");
+	const fs::path own = fs::path(home ? home : "") / "Library/Application Support/Plugin Circuit/breadboard/faust/libfaust-wasm.data";
+	std::error_code ec;
+	const auto shipped = fs::canonical(buffer, ec).parent_path().parent_path() / "Resources/breadboard/faust/libfaust-wasm.data";
+	for (const auto &path : {own, shipped})
+		if (std::ifstream in{path, std::ios::binary}) return {std::istreambuf_iterator<char>(in), {}};
+	return {};
+}
+
+std::string faustDocs(const std::string &query) {
+	const auto text = libraries();
+	if (text.empty()) throw ToolError{"The Faust libraries weren't found next to breadboard-mcp"};
+	std::vector<std::string> words;
+	std::string word;
+	for (char c : lower(query) + " ") {
+		if (std::isalnum((unsigned char)c) || c == '_') word += c;
+		else if (!word.empty()) words.push_back(std::exchange(word, {}));
+	}
+	if (words.empty()) throw ToolError{"The query is empty"};
+
+	struct Hit {
+		int score;
+		std::string doc;
+	};
+	std::vector<Hit> hits;
+	size_t at = 0;
+	auto nextLine = [&] {
+		const auto end = std::min(text.find('\n', at), text.size());
+		auto line = text.substr(at, end - at);
+		at = std::min(end + 1, text.size());
+		return line;
+	};
+	auto isRule = [](const std::string &line) { return line.rfind("//---", 0) == 0; };
+	while (at < text.size()) {
+		const auto head = nextLine();
+		const auto open = head.find('`');
+		if (!isRule(head) || open == std::string::npos) continue;
+		const auto title = head.substr(open, head.rfind('`') - open + 1);
+		std::string body;
+		for (int lines = 0; at < text.size() && lines < 120; ++lines) {
+			const auto line = nextLine();
+			if (isRule(line) || line.rfind("//", 0) != 0) break;
+			body += (line.size() > 3 ? line.substr(3) : "") + "\n";
+		}
+		const auto t = lower(title), b = lower(body);
+		int score = 0;
+		for (const auto &w : words) {
+			// a whole name in the title: `(ve.)moog_vcf` for moog_vcf
+			const auto found = t.find(w);
+			auto edge = [&](size_t i) { return i >= t.size() || !(std::isalnum((unsigned char)t[i]) || t[i] == '_'); };
+			if (found != std::string::npos) score += found > 0 && edge(found - 1) && edge(found + w.size()) ? 20 : 8;
+			else if (b.find(w) != std::string::npos) score += 2;
+			else score -= 6;
+		}
+		if (score > 0) hits.push_back({score, title + "\n" + body});
+	}
+	std::stable_sort(hits.begin(), hits.end(), [](const Hit &a, const Hit &b) { return a.score > b.score; });
+	if (hits.empty()) return "Nothing found. Try fewer or other words.";
+	std::string out;
+	for (size_t i = 0; i < std::min<size_t>(hits.size(), 5); ++i) out += hits[i].doc + "\n";
+	if (hits.size() > 5) {
+		out += "More:";
+		for (size_t i = 5; i < std::min<size_t>(hits.size(), 25); ++i) out += " " + hits[i].doc.substr(0, hits[i].doc.find('\n'));
+	}
+	return out;
+}
+
+// ---- tools ------------------------------------------------------------------------------------------------------
+
+std::vector<std::string> callTool(const std::string &name, const ValueView &arguments) {
+	auto answered = [](const Value &answer) {
+		if (const auto error = textOf(answer, "error"); !error.empty()) {
+			const auto version = textOf(answer, "version");
+			throw ToolError{version.empty() ? error : error + "\n(version " + version + ")"};
+		}
+		return choc::json::toString(answer);
+	};
+	auto need = [&](const char *key) {
+		if (!arguments.isObject() || !arguments.hasObjectMember(key)) throw ToolError{std::string("Missing argument: ") + key};
+		return arguments[key];
+	};
+
+	if (name == "list_instances") {
+		auto list = choc::value::createEmptyArray();
+		for (const auto &i : instances())
+			if (auto answer = ask(i, createObject({}, "command", "describe"))) {
+				answer->setMember("instance", i);
+				list.addArrayElement(*answer);
+			}
+		if (list.size() == 0) return {"No Breadboard window is open."};
+		return {choc::json::toString(list)};
+	}
+	if (name == "get_code") {
+		auto answer = askChosen(arguments, createObject({}, "command", "get"));
+		const auto code = textOf(answer, "code");
+		answer.setMember("code", "(in the next block)");
+		return {answered(answer), code};
+	}
+	if (name == "set_code")
+		return {answered(askChosen(arguments, createObject({}, "command", "set", "code", need("code"), "version", need("version"))))};
+	if (name == "set_control")
+		return {answered(askChosen(arguments, createObject({}, "command", "control", "name", need("name"), "value", need("value"))))};
+	if (name == "listen") {
+		auto request = createObject({}, "command", "listen");
+		for (const char *key : {"seconds", "notes"})
+			if (arguments.isObject() && arguments.hasObjectMember(key)) request.addMember(key, arguments[key]);
+		return {answered(askChosen(arguments, request))};
+	}
+	if (name == "faust_docs") return {faustDocs(need("query").getWithDefault<std::string>(""))};
+	throw Failure{-32602, "Unknown tool: " + name, {}};
+}
+
+// ---- MCP --------------------------------------------------------------------------------------------------------
+
+Value serverInfo() {
+	return createObject({}, "name", "breadboard", "title", "Plugin Circuit Breadboard", "version", BREADBOARD_VERSION);
+}
+Value capabilities() { return createObject({}, "tools", createObject({})); }
+
+Value handle(const std::string &method, const ValueView &params) {
+	// 2026-07-28 and later name their version in each request; older ones only in `initialize`
+	std::string version;
+	if (params.isObject() && params.hasObjectMember("_meta")) version = textOf(params["_meta"], "io.modelcontextprotocol/protocolVersion");
+	const bool modern = !version.empty();
+	if (modern && version != kModern)
+		throw Failure{-32022, "Unsupported protocol version",
+		              createObject({}, "supported", createArray(1, [](uint32_t) { return std::string(kModern); }), "requested", version)};
+	auto result = createObject({});
+	if (modern) {
+		result.addMember("resultType", "complete");
+		result.addMember("_meta", createObject({}, "io.modelcontextprotocol/serverInfo", serverInfo()));
+	}
+	auto cacheable = [&] {
+		if (!modern) return;
+		result.addMember("ttlMs", 3600000);
+		result.addMember("cacheScope", "public");
+	};
+
+	if (method == "server/discover" && modern) {
+		result.addMember("supportedVersions", createArray(1, [](uint32_t) { return std::string(kModern); }));
+		result.addMember("capabilities", capabilities());
+		result.addMember("instructions", kInstructions);
+		cacheable();
+	} else if (method == "initialize" && !modern) {
+		const auto wanted = textOf(params, "protocolVersion");
+		const bool known = std::find(kLegacy.begin(), kLegacy.end(), wanted) != kLegacy.end();
+		result.addMember("protocolVersion", known ? wanted : kLegacy[0]);
+		result.addMember("capabilities", capabilities());
+		result.addMember("serverInfo", serverInfo());
+		result.addMember("instructions", kInstructions);
+	} else if (method == "ping" && !modern) {
+	} else if (method == "tools/list") {
+		result.addMember("tools", choc::json::parseValue(kTools));
+		cacheable();
+	} else if (method == "tools/call") {
+		std::vector<std::string> texts;
+		bool failed = false;
+		try {
+			texts = callTool(textOf(params, "name"), params.isObject() && params.hasObjectMember("arguments") ? Value(params["arguments"]) : createObject({}));
+		} catch (const ToolError &e) {
+			texts = {e.message};
+			failed = true;
+		}
+		result.addMember("content", createArray(uint32_t(texts.size()), [&](uint32_t i) { return createObject({}, "type", "text", "text", texts[i]); }));
+		result.addMember("isError", failed);
+	} else {
+		throw Failure{-32601, "Method not found: " + method, {}};
+	}
+	return result;
+}
+
+} // namespace
+
+int main() {
+	for (std::string line; std::getline(std::cin, line);) {
+		if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+		auto reply = createObject({}, "jsonrpc", "2.0");
+		auto fail = [&](int code, const std::string &message, const Value &data = {}) {
+			auto error = createObject({}, "code", code, "message", message);
+			if (!data.isVoid()) error.addMember("data", data);
+			reply.addMember("error", error);
+		};
+		try {
+			const auto message = choc::json::parse(line);
+			if (!message.isObject() || textOf(message, "method").empty()) {
+				fail(-32600, "Invalid request");
+			} else if (!message.hasObjectMember("id")) {
+				continue; // a notification
+			} else {
+				reply.addMember("id", message["id"]);
+				reply.addMember("result", handle(textOf(message, "method"), message.hasObjectMember("params") ? Value(message["params"]) : createObject({})));
+			}
+		} catch (const Failure &e) {
+			fail(e.code, e.message, e.data);
+		} catch (const choc::json::ParseError &) {
+			fail(-32700, "Parse error");
+		} catch (const std::exception &e) {
+			fail(-32603, e.what());
+		}
+		std::cout << choc::json::toString(reply) << std::endl; // one line: JSON escapes newlines
+	}
+}

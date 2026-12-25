@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
+#include <filesystem>
 #include <utility>
 
 namespace breadboard {
@@ -20,6 +22,16 @@ const char *const fxFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_
 
 constexpr clap_plugin_descriptor describe(const char *id, const char *name, const char *text, const char *const *features) {
 	return {CLAP_VERSION_INIT, id, name, "Plugin Circuit", "", "", "", BREADBOARD_VERSION, text, features};
+}
+
+// breadboard-mcp, next to this binary in the bundle
+std::string helperPath() {
+	static const char anchor = 0;
+	Dl_info info{};
+	if (!dladdr(&anchor, &info) || !info.dli_fname) return {};
+	std::error_code ec;
+	const auto binary = std::filesystem::absolute(info.dli_fname, ec);
+	return (binary.parent_path() / "breadboard-mcp").lexically_normal().string();
 }
 
 constexpr float kCeiling = 2.0f; // +6 dBFS: feedback gone wrong while live coding stays bearable
@@ -47,7 +59,11 @@ Plugin::Plugin(const clap_host *host, bool instrument) : host_(host), instrument
 }
 
 Plugin::~Plugin() {
+	agent_.reset();
 	editor_.reset();
+	delete listenIn_.exchange(nullptr);
+	delete listenOut_.exchange(nullptr);
+	delete recording_;
 	if (loader_.joinable()) loader_.join();
 	delete pending_.exchange(nullptr);
 	delete retired_.exchange(nullptr);
@@ -272,7 +288,7 @@ choc::value::Value Plugin::request(const std::string &command, const choc::value
 
 	if (command == "poll") return poll(args);
 	if (command == "hello") {
-		return choc::value::createObject({}, "instrument", instrument_, "source", draft_, "compiled",
+		return choc::value::createObject({}, "instrument", instrument_, "source", draft_, "helper", helperPath(), "compiled",
 		                                 latest_ ? latest_->source : std::string(), "revision", int64_t(revision_), "version",
 		                                 std::string(BREADBOARD_VERSION));
 	}
@@ -298,8 +314,109 @@ choc::value::Value Plugin::request(const std::string &command, const choc::value
 			uiHeld_[key] = on;
 			push(on ? UiEvent::NoteOn : UiEvent::NoteOff, 0, key, number("velocity"));
 		}
+	} else if (command == "agentReply" && agent_) {
+		auto answer = describeInstance();
+		for (uint32_t i = 0; i < args.size(); ++i) {
+			const auto member = args.getObjectMemberAt(i);
+			answer.setMember(member.name, member.value);
+		}
+		agent_->reply(answer);
 	}
 	return {};
+}
+
+// ---- AI agents --------------------------------------------------------------------------------------------------
+
+choc::value::Value Plugin::describeInstance() const {
+	auto out = choc::value::createObject({});
+	out.addMember("plugin", std::string(plugin_.desc->name));
+	out.addMember("kind", std::string(instrument_ ? "instrument" : "effect"));
+	out.addMember("host", std::string(host_->name ? host_->name : ""));
+	out.addMember("running", latest_ ? latest_->name : std::string());
+	out.addMember("controls", choc::value::createArray(latest_ ? uint32_t(latest_->controls.size()) : 0, [&](uint32_t i) {
+		              const auto &c = latest_->controls[i];
+		              return choc::value::createObject({}, "name", c.name, "value", latest_->values[i].load(), "min", c.min, "max", c.max);
+	              }));
+	return out;
+}
+
+std::string Plugin::agentControl(const choc::value::ValueView &args) {
+	if (!latest_) return "No patch is running";
+	const auto name = args["name"].getWithDefault<std::string>("");
+	for (uint32_t i = 0; i < latest_->controls.size(); ++i) {
+		const auto &c = latest_->controls[i];
+		if (c.name != name) continue;
+		const double value = std::clamp(args["value"].getWithDefault<double>(c.def), c.min, c.max);
+		for (auto kind : {UiEvent::Begin, UiEvent::Update, UiEvent::End}) push(kind, generation_, i, value);
+		return {};
+	}
+	return "There is no control named \"" + name + "\"";
+}
+
+std::string Plugin::startListening(const choc::value::ValueView &args) {
+	if (!active_) return "The host isn't running audio";
+	if (recorderBusy_) return "A recording is still running";
+	const double seconds = std::clamp(args["seconds"].getWithDefault<double>(1), 0.2, 10.0);
+	auto recording = std::make_unique<Recording>();
+	recording->samples.resize(size_t(seconds * sampleRate_));
+	const auto now = std::chrono::steady_clock::now();
+	const auto after = [&](double s) { return now + std::chrono::milliseconds(int(s * 1000)); };
+	listening_ = Listening{after(seconds * 0.7), after(seconds + 3), {}};
+	if (const auto notes = args["notes"]; instrument_ && notes.isArray())
+		for (uint32_t i = 0; i < std::min(notes.size(), 16u); ++i)
+			if (const auto key = notes[i].getWithDefault<int64_t>(-1); key >= 0 && key < 128) {
+				listening_->keys.push_back(uint32_t(key));
+				uiHeld_[size_t(key)] = true;
+				push(UiEvent::NoteOn, 0, uint32_t(key), 0.8);
+			}
+	recorderBusy_ = true;
+	listenIn_.store(recording.release(), std::memory_order_release);
+	host_->request_process(host_);
+	return {};
+}
+
+void Plugin::serveAgent() {
+	if (!agent_) return;
+	auto fail = [&](const std::string &why) { agent_->reply(choc::value::createObject({}, "error", why)); };
+
+	const std::unique_ptr<Recording> done(listenOut_.exchange(nullptr, std::memory_order_acquire));
+	if (done) recorderBusy_ = false;
+	if (listening_) {
+		const auto now = std::chrono::steady_clock::now();
+		const bool over = done || now >= listening_->giveUp;
+		if (over || now >= listening_->release)
+			for (const auto key : std::exchange(listening_->keys, {}))
+				if (std::exchange(uiHeld_[key], false)) push(UiEvent::NoteOff, 0, key, 0);
+		if (over) {
+			listening_.reset();
+			if (done) {
+				agent_->reply(analyse(*done, sampleRate_));
+			} else {
+				if (auto *back = listenIn_.exchange(nullptr)) { // never picked up; else it comes back through listenOut_
+					delete back;
+					recorderBusy_ = false;
+				}
+				fail("The host isn't playing audio through this plugin");
+			}
+		}
+	}
+
+	const auto request = agent_->take();
+	if (!request || !request->isObject()) return;
+	const auto command = (*request)["command"].getWithDefault<std::string>("");
+	if (command == "describe") {
+		agent_->reply(describeInstance());
+	} else if (command == "get" || command == "set") {
+		agentForPage_ = *request;
+	} else if (command == "control") {
+		const auto why = agentControl(*request);
+		if (why.empty()) agent_->reply(choc::value::createObject({}, "ok", true));
+		else fail(why);
+	} else if (command == "listen") {
+		if (const auto why = startListening(*request); !why.empty()) fail(why);
+	} else {
+		fail("Unknown command");
+	}
 }
 
 choc::value::Value Plugin::poll(const choc::value::ValueView &args) {
@@ -315,6 +432,7 @@ choc::value::Value Plugin::poll(const choc::value::ValueView &args) {
 	out.addMember("peak", choc::value::createArray(2, [&](uint32_t c) { return double(peak_[c].exchange(0, std::memory_order_relaxed)); }));
 	out.addMember("values", choc::value::createArray(count, value));
 	out.addMember("texts", choc::value::createArray(count, [&](uint32_t i) { return latest_->inner->paramText(latest_->controls[i].id, value(i)); }));
+	if (agentForPage_) out.addMember("agent", *std::exchange(agentForPage_, {}));
 	if (uint64_t(args["revision"].getWithDefault<int64_t>(0)) != revision_) out.addMember("source", draft_);
 	if (uint64_t(args["generation"].getWithDefault<int64_t>(0)) != generation_)
 		out.addMember("controls", choc::value::createArray(count, [&](uint32_t i) {
@@ -503,6 +621,21 @@ void Plugin::flush(const clap_input_events *in, const clap_output_events *out) {
 	out_ = nullptr;
 }
 
+void Plugin::record(const clap_audio_buffer &out, uint32_t frames) {
+	if (!recording_) recording_ = listenIn_.exchange(nullptr, std::memory_order_acquire);
+	if (!recording_) return;
+	auto &r = *recording_;
+	const auto n = std::min<size_t>(frames, r.samples.size() - r.used);
+	const float scale = out.channel_count ? 1.0f / float(out.channel_count) : 0;
+	for (size_t i = 0; i < n; ++i) {
+		float sum = 0;
+		for (uint32_t c = 0; c < out.channel_count; ++c) sum += out.data32[c][i];
+		r.samples[r.used + i] = sum * scale;
+	}
+	r.used += n;
+	if (r.used == r.samples.size()) listenOut_.store(std::exchange(recording_, nullptr), std::memory_order_release);
+}
+
 clap_process_status Plugin::process(const clap_process *p) {
 	const uint32_t frames = p->frames_count;
 	if (p->audio_outputs_count == 0) return CLAP_PROCESS_CONTINUE;
@@ -550,6 +683,7 @@ clap_process_status Plugin::process(const clap_process *p) {
 		if (c < 2 && peak > peak_[c].load(std::memory_order_relaxed)) peak_[c].store(peak, std::memory_order_relaxed);
 	}
 	if (!fadeOut) fadeIn_ = false;
+	record(out, frames);
 	return CLAP_PROCESS_CONTINUE;
 }
 
@@ -616,9 +750,14 @@ struct Plugin::Glue {
 		.create = [](const clap_plugin *p, const char *api, bool floating) {
 			if (floating || std::strcmp(api, CLAP_WINDOW_API_COCOA) != 0) return false;
 			of(p).editor_ = Editor::create(of(p));
+			if (of(p).editor_) of(p).agent_ = std::make_unique<AgentServer>();
 			return of(p).editor_ != nullptr;
 		},
-		.destroy = [](const clap_plugin *p) { of(p).editor_.reset(); },
+		.destroy = [](const clap_plugin *p) {
+			of(p).agent_.reset();
+			of(p).agentForPage_.reset();
+			of(p).editor_.reset();
+		},
 		.set_scale = [](const clap_plugin *, double) { return false; },
 		.get_size = [](const clap_plugin *p, uint32_t *w, uint32_t *h) {
 			if (!of(p).editor_) return false;

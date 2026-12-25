@@ -32,6 +32,29 @@ standalones `Breadboard.app` and `Breadboard FX.app`.
 - **State:** the DAW project holds the code and the compiled patch, so it plays without opening the editor.
 - **Output:** limited to +6 dBFS, NaN and infinity become silence.
 
+## Agents (MCP)
+
+Any AI agent on the same Mac that speaks [MCP](https://modelcontextprotocol.io) over stdio can work on the patch in an
+open Breadboard window. "Connect an agent" in the window shows the command and a JSON config to paste. The command is
+`breadboard-mcp`, in `Contents/MacOS` of every bundle.
+
+| Tool | |
+| --- | --- |
+| `list_instances` | the open windows, across all DAWs and the app |
+| `get_code`, `set_code` | read the program; replace, compile and play it, or get the compiler's error |
+| `set_control` | turn a control |
+| `listen` | play notes and measure the output: level, clipping, strongest frequencies |
+| `faust_docs` | search the Faust libraries' documentation |
+
+- `set_code` needs the version `get_code` returned, so an agent can't overwrite what the user typed since. Cmd+Z undoes
+  an agent's change.
+- `breadboard-mcp` (`mcp/main.cpp`) keeps no state and has no network access. It reaches the windows through Unix sockets
+  in `/tmp/plugincircuit-breadboard-<uid>/`, which only this user can open (`src/AgentSocket.h`).
+- The window must be open: the compiler runs in its page.
+- It speaks MCP 2026-07-28 and the older versions with an `initialize` handshake.
+- Agents that only run on the web can't launch it; they would need a hosted relay.
+- A DAW that sandboxes its plugins may block the socket; the app is unaffected. Not tested in DAWs yet.
+
 ## Faust's licence
 
 Faust is LGPL-2.1. Its files are copied unmodified to `Resources/breadboard/faust/` and loaded at runtime, never bundled

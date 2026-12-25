@@ -9,7 +9,16 @@ export type Control = {
   stepped: boolean
   slot: number // the DAW parameter it is on, -1 for none
 }
-export type Hello = { instrument: boolean; source: string; compiled: string; revision: number; version: string }
+export type AgentRequest = { command: "get" } | { command: "set"; code: string; version: string }
+export type AgentReply = { code?: string; version?: string; error?: string }
+export type Hello = {
+  helper: string
+  instrument: boolean
+  source: string
+  compiled: string
+  revision: number
+  version: string
+}
 export type Poll = {
   generation: number
   revision: number
@@ -20,6 +29,7 @@ export type Poll = {
   values: number[]
   texts: string[]
   controls?: Control[] // when `generation` changed
+  agent?: AgentRequest // an AI agent wants the code, or to change it
   source?: string // when `revision` changed
 }
 export type Phase = "begin" | "update" | "end"
@@ -39,6 +49,7 @@ export const host = {
   load: (source: string, name: string, module: string) => request<void>("load", { source, name, module }),
   edit: (generation: number, index: number, value: number, phase: Phase) =>
     request<void>("edit", { generation, index, value, phase }),
+  agentReply: (reply: AgentReply) => request<void>("agentReply", reply),
   note: (key: number, velocity: number, on: boolean) => request<void>("note", { key, velocity, on }),
 }
 

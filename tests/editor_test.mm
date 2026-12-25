@@ -1,5 +1,6 @@
 // The whole path in a real window: the page compiles in WebKit, the result plays, errors keep the last patch running.
 // breadboard-editor-test <Breadboard.clap> <synth|fx> <snapshot.png>
+// breadboard-editor-test <Breadboard.clap> mcp <bun> <mcp.test.ts>: opens a synth and runs the agent test against it
 #include "TestHost.h"
 
 #import <Cocoa/Cocoa.h>
@@ -30,8 +31,9 @@ static std::string js(WKWebView *web, const std::string &code) {
 
 int main(int argc, char **argv) {
 	@autoreleasepool {
-		CHECK(argc == 4);
-		const bool synth = !std::strcmp(argv[2], "synth");
+		const bool mcp = argc == 5 && !std::strcmp(argv[2], "mcp");
+		CHECK(argc == 4 || mcp);
+		const bool synth = mcp || !std::strcmp(argv[2], "synth");
 		[NSApplication sharedApplication];
 		[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 		countAudioAllocations();
@@ -73,6 +75,23 @@ int main(int argc, char **argv) {
 
 		const std::string first = synth ? "Ladder Synth" : "Dub Echo", second = synth ? "Pluck" : "Tremolo";
 		waitFor("first patch plays", [&] { return text("patch") == first; });
+		if (mcp) {
+			NSTask *task = [NSTask new];
+			task.executableURL = [NSURL fileURLWithPath:@(argv[3])];
+			task.arguments = @[ @(argv[4]), @((std::string(argv[1]) + "/Contents/MacOS/breadboard-mcp").c_str()) ];
+			CHECK([task launchAndReturnError:nil]);
+			while (task.running) {
+				h.idle();
+				pump(0.02);
+			}
+			CHECK(task.terminationStatus == 0);
+			CHECK(h.gestures > 0 && h.valuesOut > 0, "the DAW hears of the agent's control change");
+			gui->destroy(h.plugin);
+			h.stop();
+			checkAudioAllocations();
+			std::fprintf(stderr, "ok\n");
+			std::_Exit(0);
+		}
 		if (synth) h.note(57, true);
 		pump(0.5);
 		CHECK(peak(h.record(9600)) > 0.01, "sound from %s", first.c_str());

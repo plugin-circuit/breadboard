@@ -96,6 +96,7 @@ public:
 		[container addSubview:view];
 		timer = choc::messageloop::Timer(50, [this] {
 			plugin.housekeeping(); // some hosts are slow to answer request_callback
+			plugin.serveAgent();
 			return true;
 		});
 		return true;

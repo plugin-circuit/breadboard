@@ -8,7 +8,7 @@ import pluck from "../examples/pluck.dsp" with { type: "text" }
 import tremolo from "../examples/tremolo.dsp" with { type: "text" }
 import type { CompileReply, CompileRequest } from "./compiler.worker"
 import { faust } from "./faust-language"
-import { base64, type Control, host, type Phase } from "./host"
+import { type AgentRequest, base64, type Control, host, type Phase } from "./host"
 
 const byId = <T extends HTMLElement>(id: string) => {
   const element = document.getElementById(id)
@@ -92,6 +92,41 @@ function setSource(text: string) {
   clearTimeout(typing)
 }
 
+// --- AI agents (docs: README.md, "Agents") -------------------------------------------------------------------------
+
+// Names a text, so an agent can't overwrite code it hasn't read (FNV-1a)
+function versionOf(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; ++i) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
+  return (hash >>> 0).toString(16).padStart(8, "0")
+}
+let settled: ((error: string) => void) | null = null // the agent's code runs, or doesn't
+let loaded = false // the plugin has the newest module: the next poll tells how it went
+
+function finish(error: string) {
+  loaded = false
+  settled?.(error)
+  settled = null
+}
+
+async function serve(request: AgentRequest) {
+  const state = () => ({ code: source(), version: versionOf(source()) })
+  if (request.command === "get") return host.agentReply(state())
+  if (request.version !== versionOf(source()))
+    return host.agentReply({ error: "The code has changed since you read it. Read it again, then make your change." })
+  setSource(request.code) // Cmd+Z brings the old code back
+  void host.draft(request.code)
+  const outcome = new Promise<string>((resolve) => {
+    settled = resolve
+  })
+  loaded = false // an earlier load says nothing about this code
+  run()
+  say("An agent changed the code…")
+  const error = await outcome
+  if (!error) say("An agent changed the code (Cmd+Z undoes it)", "ok")
+  return host.agentReply(error ? { error, version: versionOf(source()) } : { version: versionOf(source()) })
+}
+
 // --- compiling --------------------------------------------------------------------------------------------------
 
 const worker = new Worker("/compiler.worker.js", { type: "module" })
@@ -121,6 +156,7 @@ worker.onmessage = async ({ data }: MessageEvent<CompileReply>) => {
   }
   if (!data.ok) {
     showError(data.error)
+    finish(data.error)
     const line = /:\s*(\d+)\s*:\s*ERROR/.exec(data.error)
     editor.dispatch({ effects: markLine.of(line ? Number(line[1]) : null) })
     return
@@ -129,9 +165,11 @@ worker.onmessage = async ({ data }: MessageEvent<CompileReply>) => {
   editor.dispatch({ effects: markLine.of(null) })
   say(`Compiled in ${Math.round(data.ms)} ms`, "ok")
   await host.load(compiling, data.name, base64(data.module))
+  if (!busy) loaded = true
 }
 worker.onerror = (event) => {
   busy = false
+  finish("The Faust compiler didn't start")
   showError(`The Faust compiler didn't start: ${event.message || "unknown error"}`)
 }
 
@@ -198,7 +236,9 @@ let failed = ""
 
 async function poll() {
   try {
+    const asked = loaded
     const state = await host.poll(generation, revision)
+    if (state.agent) void serve(state.agent)
     if (state.source !== undefined) {
       revision = state.revision // the DAW loaded another state
       setSource(state.source)
@@ -217,6 +257,7 @@ async function poll() {
       failed = state.error
       showError(failed)
     }
+    if (asked && !state.loading) finish(state.error)
     bars.forEach((bar, i) => {
       const level = Math.max(state.peak[i] ?? 0, (levels[i] ?? 0) * 0.85)
       levels[i] = level
@@ -298,6 +339,17 @@ menu.addEventListener("change", () => {
 })
 byId("run").addEventListener("click", run)
 if (hello.instrument) showKeyboard()
+
+const dialog = byId<HTMLDialogElement>("connect")
+byId("helper").textContent = hello.helper
+byId("config").textContent = JSON.stringify({ mcpServers: { breadboard: { command: hello.helper } } }, null, 2)
+byId("agents").addEventListener("click", () => dialog.showModal())
+for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-copy]"))
+  button.addEventListener("click", () => {
+    getSelection()?.selectAllChildren(byId(button.dataset.copy ?? ""))
+    document.execCommand("copy") // the clipboard API needs a secure origin
+    button.textContent = "Copied"
+  })
 
 setSource(hello.source || (hello.instrument ? ladder : echo))
 if (source() !== hello.compiled) run()

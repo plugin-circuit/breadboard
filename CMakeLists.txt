@@ -33,6 +33,8 @@ if (NOT EXISTS ${BREADBOARD_PLUGIN_SOURCE_DIR}/src/core/InnerHost.h)
 endif()
 set(PLUGINCIRCUIT_BUILD_PLUGIN OFF CACHE BOOL "" FORCE)
 add_subdirectory(${BREADBOARD_PLUGIN_SOURCE_DIR} plugincircuit EXCLUDE_FROM_ALL)
+FetchContent_GetProperties(wclap-bridge SOURCE_DIR BREADBOARD_BRIDGE_DIR)
+set(BREADBOARD_CHOC_DIR ${BREADBOARD_BRIDGE_DIR}/modules/choc)
 
 # --- the page and the Faust compiler: files in each bundle's Resources, not linked in ---------------------------
 # Faust (LGPL-2.1) stays separate and replaceable: see README.md.
@@ -51,7 +53,9 @@ add_custom_target(breadboard-ui DEPENDS ${UI_DIST}/index.html)
 
 # --- the CLAP plugin (static; clap-wrapper makes every format of it) --------------------------------------------
 add_library(breadboard-impl STATIC
+	src/AgentServer.cpp
 	src/Factory.cpp
+	src/Listen.cpp
 	src/Patch.cpp
 	src/Plugin.cpp
 	src/State.cpp
@@ -79,12 +83,19 @@ make_clapfirst_plugins(
 		standalone "Breadboard" "studio.plugincircuit.breadboard.synth"
 		standalone_fx "Breadboard FX" "studio.plugincircuit.breadboard.fx")
 
+# --- breadboard-mcp: what AI agents launch (MCP over stdio); it talks to the open Breadboard windows ------------
+add_executable(breadboard-mcp mcp/main.cpp)
+target_include_directories(breadboard-mcp PRIVATE src ${BREADBOARD_CHOC_DIR})
+target_compile_definitions(breadboard-mcp PRIVATE BREADBOARD_VERSION="${PROJECT_VERSION}")
+target_compile_options(breadboard-mcp PRIVATE -Wall -Wextra)
+
 foreach(target Breadboard_clap Breadboard_vst3 Breadboard_auv2 Breadboard_standalone Breadboard_standalone_fx)
-	add_dependencies(${target} breadboard-ui)
+	add_dependencies(${target} breadboard-ui breadboard-mcp)
 	add_custom_command(TARGET ${target} POST_BUILD
 		COMMAND ${CMAKE_COMMAND} -E copy_directory ${UI_DIST} $<TARGET_FILE_DIR:${target}>/../Resources/breadboard
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:breadboard-mcp> $<TARGET_FILE_DIR:${target}>/breadboard-mcp
 		VERBATIM)
-	set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${UI_DIST}/index.html)
+	set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${UI_DIST}/index.html $<TARGET_FILE:breadboard-mcp>)
 endforeach()
 
 # --- tests -------------------------------------------------------------------------------------------------------
@@ -117,3 +128,7 @@ foreach(kind synth fx)
 		COMMAND breadboard-editor-test ${CMAKE_BINARY_DIR}/plugins/Breadboard.clap ${kind} ${CMAKE_BINARY_DIR}/editor-${kind}.png)
 	set_tests_properties(editor-${kind} PROPERTIES TIMEOUT 60 LABELS "breadboard;gui" RUN_SERIAL TRUE)
 endforeach()
+# an agent's view: breadboard-mcp, launched as an agent does, against an open window
+add_test(NAME mcp COMMAND breadboard-editor-test ${CMAKE_BINARY_DIR}/plugins/Breadboard.clap mcp
+	${BUN_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/mcp.test.ts)
+set_tests_properties(mcp PROPERTIES TIMEOUT 60 LABELS "breadboard;gui" RUN_SERIAL TRUE)

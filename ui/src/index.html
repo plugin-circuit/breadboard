@@ -11,6 +11,7 @@
       <select id="examples" aria-label="Load an example"></select>
       <span id="patch"></span>
       <span id="status" role="status"></span>
+      <button type="button" id="agents">Connect an agent</button>
       <label><input type="checkbox" id="auto" checked /> Run as I type</label>
       <button type="button" id="run" title="Cmd+Enter">Run</button>
     </header>
@@ -23,6 +24,19 @@
     </main>
     <pre id="error" hidden></pre>
     <div id="keys" hidden></div>
+    <dialog id="connect" aria-labelledby="connect-title">
+      <h2 id="connect-title">Connect an AI agent</h2>
+      <p>
+        Any agent on this Mac that supports MCP can read, change and listen to this patch while this window is open. Add
+        a server with this command:
+      </p>
+      <pre id="helper"></pre>
+      <button type="button" data-copy="helper">Copy command</button>
+      <p>Many agents take it as JSON:</p>
+      <pre id="config"></pre>
+      <button type="button" data-copy="config">Copy JSON</button>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </dialog>
     <script type="module" src="/main.js"></script>
   </body>
 </html>

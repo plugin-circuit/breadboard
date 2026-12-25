@@ -7,14 +7,16 @@
 //   pending_: main -> audio, the next patch. Main may take it back (a newer one arrived) until audio does.
 //   retired_: audio -> main, the patch that stopped playing. Audio swaps only while this is empty.
 // While the plugin isn't active there is no audio thread, and the main thread swaps `playing_` itself.
+#include "AgentServer.h"
 #include "Editor.h"
+#include "Listen.h"
 #include "Patch.h"
 
 #include <choc/containers/choc_SingleReaderSingleWriterFIFO.h>
 #include <choc/containers/choc_Value.h>
 #include <clap/clap.h>
 
-#include <mutex>
+#include <chrono>
 #include <thread>
 
 namespace breadboard {
@@ -31,6 +33,7 @@ public:
 	choc::value::Value request(const std::string &command, const choc::value::ValueView &args);
 	void releaseNotes(); // the on-screen keyboard went away
 	void housekeeping(); // finishes loads, destroys retired patches
+	void serveAgent();   // answers AI agents (AgentServer.h)
 
 private:
 	struct Glue; // the CLAP C callbacks
@@ -50,6 +53,9 @@ private:
 	void publish(std::unique_ptr<Patch> patch);
 	plugincircuit::InnerHostCallbacks callbacks();
 	choc::value::Value poll(const choc::value::ValueView &args);
+	choc::value::Value describeInstance() const;
+	std::string agentControl(const choc::value::ValueView &args);
+	std::string startListening(const choc::value::ValueView &args);
 	void push(uint8_t kind, uint64_t generation, uint32_t index, double value);
 
 	// ---- audio thread ----
@@ -124,7 +130,20 @@ private:
 	std::array<std::atomic<float>, 2> peak_{};
 	std::atomic<uint32_t> tail_{0};
 
+	// a recording for an agent: main -> audio through listenIn_, back through listenOut_ when full
+	std::atomic<Recording *> listenIn_{nullptr}, listenOut_{nullptr};
+	Recording *recording_ = nullptr; // audio thread
+	void record(const clap_audio_buffer &out, uint32_t frames);
+	struct Listening {
+		std::chrono::steady_clock::time_point release, giveUp;
+		std::vector<uint32_t> keys;
+	};
+	std::optional<Listening> listening_; // main thread
+	bool recorderBusy_ = false;          // main thread: a recording is out
+
 	std::unique_ptr<Editor> editor_;
+	std::unique_ptr<AgentServer> agent_;              // while the window is open: only the page can compile
+	std::optional<choc::value::Value> agentForPage_;  // the page's part of a request, fetched by its next poll
 };
 
 } // namespace breadboard

@@ -195,3 +195,32 @@ aside {
 #keys button.down {
   background: var(--p-violet-400);
 }
+dialog {
+  width: min(560px, 90vw);
+  padding: 20px 24px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 14px;
+  background: var(--c-surface);
+  color: var(--c-text);
+}
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+dialog h2 {
+  margin: 0;
+  font-size: 16px;
+}
+dialog pre {
+  margin: 0 0 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--c-bg-sunken);
+  font: 12px / 1.5 var(--f-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+dialog form {
+  text-align: right;
+}
