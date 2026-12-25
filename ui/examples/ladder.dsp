@@ -17,4 +17,4 @@ osc = (os.sawtooth(freq) + os.sawtooth(freq * cents(detune))) / 2;
 env = en.adsr(attack, decay, 0.5, 0.25, gate);
 sweep = min(ma.SR * 0.45, cutoff * (0.4 + env));
 
-process = osc : ve.moog_vcf(reso, sweep) : *(env * gain * 0.6) <: _, _;
+process = osc : ve.moog_vcf_2bn(reso, sweep) : *(env * gain * 0.6) <: _, _;
