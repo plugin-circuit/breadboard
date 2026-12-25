@@ -1,0 +1,54 @@
+name: build_test
+
+# Build and test on every push and pull request, with plugin-circuit/ci-actions (pinned).
+# The page and the plugin formats are built on macOS, the only platform with an editor so far.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build_test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS-arm64
+            os: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      # plugincircuit-core, which hosts the compiled patches
+      - uses: actions/checkout@v4
+        with:
+          repository: plugin-circuit/plugin
+          path: plugin
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: ui/package.json
+      - name: check the page's code
+        working-directory: ui
+        run: bun install --frozen-lockfile && bun run check
+      - uses: plugin-circuit/ci-actions/setup-build-tools@v0.1.2
+      - uses: plugin-circuit/ci-actions/cache-deps@v0.1.2
+      - uses: plugin-circuit/ci-actions/cmake-build@v0.1.2
+        with:
+          BUILD_TYPE: RelWithDebInfo
+          CMAKE_BUILD_ARGS: -DBREADBOARD_PLUGIN_SOURCE_DIR=${{ github.workspace }}/plugin
+      # only our own tests: the plugin repo's run in its own workflow
+      - name: test
+        run: ctest --test-dir build -L breadboard --output-on-failure
