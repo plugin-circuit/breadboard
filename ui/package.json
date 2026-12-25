@@ -1,7 +1,7 @@
 {
   "name": "@plugincircuit/breadboard-ui",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "packageManager": "bun@1.3.14",
   "scripts": {

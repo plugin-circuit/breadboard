@@ -1,7 +1,7 @@
 # Plugin Circuit Breadboard
 
 Write an instrument or effect in [Faust](https://faust.grame.fr) inside the DAW and hear it on the track while you type.
-Prototype, macOS only. Proprietary: all rights reserved.
+Prototype, macOS only. Licensed under the [GNU AGPL, version 3](LICENSE).
 
 ## Build
 
