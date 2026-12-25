@@ -9,7 +9,7 @@
         "@codemirror/language": "6.13.1",
         "@codemirror/state": "6.7.6",
         "@codemirror/view": "6.44.3",
-        "@faustwave/faustwasm-webclap": "./vendor/faustwasm-webclap-2.12.0-0c6b3d1.tgz",
+        "@faustwave/faustwasm-webclap": "./vendor/faustwasm-webclap-2.12.0-e793fb7.tgz",
         "@grame/faustwasm": "0.25.1",
         "@lezer/highlight": "1.2.5",
         "codemirror": "6.0.2",
@@ -60,7 +60,7 @@
 
     "@codemirror/view": ["@codemirror/view@6.44.3", "", { "dependencies": { "@codemirror/state": "^6.7.0", "crelt": "^1.0.6", "style-mod": "^4.1.0", "w3c-keyname": "^2.2.4" } }, "sha512-mPhbIjcKO7ZM87ewSWnpQzatJgteDP9MQ8SFUtn0rluXiCPPot18Cu1PNlcrg+Ckt0+1uO2L0/2HqTC0eboi+g=="],
 
-    "@faustwave/faustwasm-webclap": ["@faustwave/faustwasm-webclap@./vendor/faustwasm-webclap-2.12.0-0c6b3d1.tgz", { "dependencies": { "@faustwave/webclap-host": "^0.6.0" }, "peerDependencies": { "@grame/faustwasm": ">=0.21.1" }, "optionalPeers": ["@grame/faustwasm"] }, "sha512-GHS/ttMvP9fADiUodmbJ1nv306Br0t5LtSooePyj5B9/oF9OXGb/fp/Rj73P3wOrUnI35eLPpyCM5W+FRUbwtg=="],
+    "@faustwave/faustwasm-webclap": ["@faustwave/faustwasm-webclap@./vendor/faustwasm-webclap-2.12.0-e793fb7.tgz", { "dependencies": { "@faustwave/webclap-host": "^0.6.0" }, "peerDependencies": { "@grame/faustwasm": ">=0.21.1" }, "optionalPeers": ["@grame/faustwasm"] }, "sha512-Uyy2Pox66l6baMbpW+MJM/BxW8KLZe3MnGosEfvcc3kKRZvyEFe2DtKSOal36bkR/ezTkVwDkinbR4/VroZ/IQ=="],
 
     "@faustwave/webclap-host": ["@faustwave/webclap-host@0.6.0", "", {}, "sha512-etYfwcHsxDaFBNCTabruAsvr60fzqkqYpyDnRek28XaMvRpMXQV6BcU/afa0C1cWxzMhwepzMqRfXmIJOdLTOw=="],
 

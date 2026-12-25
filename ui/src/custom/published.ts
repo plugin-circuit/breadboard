@@ -2,6 +2,7 @@
 // Runs inside a published plugin's page, before its own code: `plugin` over the messages of the Faust adapter.
 import { type PluginDescription, PluginGui } from "@faustwave/faustwasm-webclap/gui"
 import { makeApi } from "./api"
+import { spectrumOf } from "./spectrum"
 
 declare const BREADBOARD_DESCRIPTION: PluginDescription
 
@@ -26,3 +27,6 @@ const { api, update } = makeApi(params, {
 })
 Object.defineProperty(window, "plugin", { value: api })
 gui.onState(({ values, playing, tempo }) => update({ values: Object.fromEntries(values), playing, tempo }))
+gui.onSound(({ levels, wave, sampleRate }) => {
+  if (wave.length) update({ levels, wave, spectrum: spectrumOf(wave), sampleRate }) // none: a MIDI effect
+})

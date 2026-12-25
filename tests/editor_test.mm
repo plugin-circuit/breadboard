@@ -185,13 +185,17 @@ int main(int argc, char **argv) {
 			[host loadHTMLString:[NSString stringWithFormat:@"<iframe width=600 height=380></iframe><script>const page = %@[0]; const got = []; let asked = 0;"
 			                                                 "const id = JSON.parse(/BREADBOARD_DESCRIPTION = (.*?\\});/s.exec(page)[1]).params.find(p => p.label === 'Level').id;"
 			                                                 "const frame = document.querySelector('iframe'); addEventListener('message', ({data}) => {"
-			                                                 "const d = new DataView(data); if (data.byteLength > 1) return got.push(d.getUint8(0) + ':' + (data.byteLength >= 5 ? d.getUint32(1, true) === id : ''));"
+			                                                 "const d = new DataView(data);"
+			                                                 "if (d.getUint8(0) === 12) { const b = new ArrayBuffer(24 + 4 * 2048), s = new DataView(b); s.setUint8(0, 12); s.setUint8(1, 2); s.setUint32(4, 2048, true); s.setFloat64(8, 48000, true);"
+			                                                 "s.setFloat32(16, 0.5, true); s.setFloat32(20, 0.5, true); for (let i = 0; i < 2048; ++i) s.setFloat32(24 + 4 * i, 0.5 * Math.sin(2 * Math.PI * 64 * i / 2048), true); return frame.contentWindow.postMessage(b, '*') }"
+			                                                 "if (data.byteLength > 1) return got.push(d.getUint8(0) + ':' + (data.byteLength >= 5 ? d.getUint32(1, true) === id : ''));"
 			                                                 "++asked; const b = new ArrayBuffer(44), s = new DataView(b); s.setUint8(0, 1); s.setUint16(2, 1, true); s.setUint32(24, id, true); s.setFloat64(28, 0.25, true);"
-			                                                 "frame.contentWindow.postMessage(b, '*') }); frame.srcdoc = page</script>", literal]
+			                                                 "frame.contentWindow.postMessage(b, '*') }); frame.srcdoc = '<script>requestAnimationFrame = (f) => setTimeout(() => f(0), 16)<\\/script>' + page</script>", literal]
 			             baseURL:nil];
 			wait("the published page asks its plugin", [&] { return js(host, "asked > 0 && frame.contentDocument.querySelector('input')?.value") == "0.25"; });
 			CHECK(js(host, "frame.contentDocument.querySelector('input').value") == "0.25", "and shows its value: %s", js(host, "frame.contentDocument.querySelector('input')?.value").c_str());
-			CHECK(js(host, "frame.contentDocument.getElementById('scope').hidden") == "1", "without a waveform it hides the view");
+			wait("it hears its plugin", [&] { return js(host, "{let heard = ''; frame.contentWindow.plugin.onState(s => { heard = s.wave ? [s.wave.length, s.levels[0], s.spectrum.indexOf(Math.max(...s.spectrum)), Math.round(Math.max(...s.spectrum)), s.sampleRate].join() : '' })(); heard}") == "2048,0.5,64,-6,48000"; });
+			CHECK(js(host, "frame.contentDocument.getElementById('scope').hidden") == "0", "and draws it");
 			js(host, "{const s = frame.contentDocument.querySelector('input'); s.onpointerdown(); s.value = 0.75; s.oninput(); s.onpointerup()}; 0");
 			wait("and turns it", [&] { return js(host, "got.length") == "3"; });
 			CHECK(js(host, "got.every(g => g.endsWith(':true'))") == "1", "%s", js(host, "got.join()").c_str());

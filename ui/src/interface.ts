@@ -3,8 +3,8 @@
 // can't touch this page, load anything, or (Editor_mac.mm, `token`) talk to the plugin except through the messages below.
 import { customDocument, withScriptsApart } from "./custom/document"
 import type { FromFrame, ToFrame } from "./custom/frame"
+import { spectrumOf } from "./custom/spectrum"
 import { type Control, host, type Interface, type Poll, type Screenshot } from "./host"
-import { spectrumOf } from "./spectrum"
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 const isView = (text: string): text is Interface["view"] => text === "generic" || text === "custom"

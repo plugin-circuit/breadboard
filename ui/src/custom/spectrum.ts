@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT-0
 // The spectrum of the newest samples in dB; a full-scale sine reads 0. Length: half the samples'.
 export function spectrumOf(wave: Float32Array): Float32Array {
   const n = wave.length // a power of two

@@ -63,8 +63,8 @@ Next to the code the patch shows its interface (`ui/src/interface.ts`):
 - **Custom:** an HTML page that a connected agent wrote. It reads and turns the controls, plays notes, and gets levels,
   waveform and spectrum about 30 times a second through a global `plugin` (`ui/src/custom/api.ts`).
 
-Both are saved with the DAW project. "Publish" takes the custom page along while Custom is chosen; levels, waveform and
-spectrum don't reach it in the published plugin yet.
+Both are saved with the DAW project. "Publish" takes the custom page along while Custom is chosen; it gets
+the same things from the published plugin.
 
 A project can bring a page somebody else wrote, so it runs isolated: a sandboxed frame without network access, which can't
 reach the rest of the window. The native side answers only requests with a secret that the frame can't read

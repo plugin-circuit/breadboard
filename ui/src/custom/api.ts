@@ -14,7 +14,7 @@ export type State = {
   values: Record<number, number> // by param id
   playing: boolean
   tempo: number
-  // the sound that comes out; null where the page can't know it (a published plugin, so far)
+  // the sound that comes out; null until it is known, and in a published MIDI effect
   levels: [number, number] | null // peaks, 1 is full scale
   wave: Float32Array | null // the newest samples, mono
   spectrum: Float32Array | null // dB from 0 Hz to half the sample rate, evenly spaced

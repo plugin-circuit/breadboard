@@ -58,7 +58,7 @@ Before your script runs there is a global `plugin`:
   - state.levels: [left, right] peaks, 1 is full scale.
   - state.wave: Float32Array of the newest 2048 samples, mono.
   - state.spectrum: Float32Array of 1024 levels in dB, evenly spaced from 0 Hz to state.sampleRate / 2.
-  - levels, wave and spectrum are null where the sound isn't available: so far that is every published plugin. Hide what shows them then.
+  - levels, wave and spectrum are null until the first sound arrives, and always in a published MIDI effect. Check before you draw.
 
 Rules of thumb:
 - <meta name="plugin-size" content="640x400"> sets the published plugin's window. In Breadboard the page gets whatever space there is, from about 320 pixels wide: lay it out to fit both, without scrolling if you can.
