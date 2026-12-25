@@ -45,6 +45,9 @@ const post = (reply: CompileReply, transfer: Transferable[] = []) =>
   (self as unknown as Worker).postMessage(reply, transfer)
 
 async function answer({ id, source, bundleAs, page }: CompileRequest) {
+  // WebKitGTK (2.52) sometimes finishes a WebAssembly.compile() without waking the worker, which then sleeps forever:
+  // about once in 10,000 times. A timer wakes it.
+  const awake = setInterval(() => {}, 50)
   try {
     const { faust, adapter, compiler } = await ready
     const t0 = performance.now()
@@ -59,6 +62,8 @@ async function answer({ id, source, bundleAs, page }: CompileRequest) {
     post({ id, ok: true, ...result, ms: performance.now() - t0 }, [result.module.buffer])
   } catch (e) {
     post({ id, ok: false, error: e instanceof Error ? e.message : String(e) })
+  } finally {
+    clearInterval(awake)
   }
 }
 

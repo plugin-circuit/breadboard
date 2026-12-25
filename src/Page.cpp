@@ -76,13 +76,15 @@ std::unique_ptr<choc::ui::WebView> makePage(Plugin &plugin) {
 		}
 		return resource;
 	};
+	// WebView2 starts asynchronously and refuses to bind before that: here the page hasn't loaded yet on any system
+	options.webviewIsReady = [&plugin, token](choc::ui::WebView &page) {
+		page.bind("breadboardRequest", [&plugin, token](const choc::value::ValueView &args) -> choc::value::Value {
+			if (!args.isArray() || args.size() < 3 || !args[0].isString() || args[2].getWithDefault<std::string>("") != token) return {};
+			return plugin.request(args[0].getWithDefault<std::string>(""), args[1]);
+		});
+	};
 	auto web = std::make_unique<choc::ui::WebView>(options);
-	if (!web->loadedOK()) return nullptr;
-	web->bind("breadboardRequest", [&plugin, token](const choc::value::ValueView &args) -> choc::value::Value {
-		if (!args.isArray() || args.size() < 3 || !args[0].isString() || args[2].getWithDefault<std::string>("") != token) return {};
-		return plugin.request(args[0].getWithDefault<std::string>(""), args[1]);
-	});
-	return web;
+	return web->loadedOK() ? std::move(web) : nullptr;
 }
 
 } // namespace breadboard

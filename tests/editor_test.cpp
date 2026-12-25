@@ -92,7 +92,7 @@ int main(int argc, char **argv) {
 			}
 			pump(0.05);
 		}
-		CHECK(false, "%s | status: %s | error: %s", what, text("status").c_str(), text("error").c_str());
+		CHECK(false, "%s | status: %s | error: %s | publish: %s", what, text("status").c_str(), text("error").c_str(), text("publish-message").c_str());
 	};
 	auto choose = [&](const char *name) {
 		js(web, std::string("{const m = document.getElementById('examples'); m.value = '") + name + "'; m.dispatchEvent(new Event('change'))}; 0");
