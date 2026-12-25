@@ -2,6 +2,7 @@
 
 Write an instrument or effect in [Faust](https://faust.grame.fr) inside the DAW and hear it on the track while you type.
 Prototype, macOS only. Licensed under the [GNU AGPL, version 3](LICENSE).
+The examples a patch starts from are under [MIT-0](ui/examples/LICENSE): what you make from them is yours.
 
 ## Build
 
