@@ -62,7 +62,7 @@ public:
 
 	std::string readLine() {
 		std::string line;
-		for (char c = 0; line.size() < 1000;) {
+		for (char c = 0; line.size() < (1 << 20);) {
 #if defined(_WIN32)
 			DWORD n = 0;
 			if (!ReadFile(out_, &c, 1, &n, nullptr) || n != 1 || c == '\n') break;
