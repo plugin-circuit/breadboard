@@ -39,6 +39,7 @@ public:
 	choc::value::Value request(const std::string &command, const choc::value::ValueView &args);
 	void releaseNotes(); // the on-screen keyboard went away
 	void housekeeping(); // finishes loads, destroys retired patches
+	bool requestResize(uint32_t w, uint32_t h) { return hostGui_ && hostGui_->request_resize(host_, w, h); }
 	void serveAgent();   // answers AI agents (AgentServer.h)
 
 private:
@@ -84,6 +85,7 @@ private:
 	const clap_host *host_;
 	const clap_host_params *hostParams_ = nullptr;
 	const clap_host_state *hostState_ = nullptr;
+	const clap_host_gui *hostGui_ = nullptr;
 	const Kind home_; // the plugin the DAW inserted
 	const bool app_;
 	bool hasAudioPort(bool input) const { return input ? home_ == Kind::Effect : home_ != Kind::Midi; }

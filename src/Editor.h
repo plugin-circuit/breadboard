@@ -22,6 +22,8 @@ public:
 	virtual bool setParent(const clap_window *window) = 0;
 	virtual void setSize(uint32_t w, uint32_t h) = 0;
 	virtual void setVisible(bool visible) = 0;
+	virtual double scale() const { return 1; } // Windows: the pixels per CSS pixel; the host's sizes are in pixels there
+	virtual void setScale(double) {}            // the host's idea of it
 	virtual void pump() {} // Linux: from the host's timer, runs the window's events
 
 	// Asks where to save. `done` gets an error, or the path, or neither when the user cancelled; not called once the
@@ -33,7 +35,7 @@ public:
 	virtual void openInBrowser(const std::string &url) = 0;
 
 	static constexpr uint32_t kWidth = 980, kHeight = 640, kMinWidth = 640, kMinHeight = 400;
-	uint32_t width = kWidth, height = kHeight;
+	uint32_t width = kWidth, height = kHeight; // as the host counts
 };
 
 } // namespace breadboard

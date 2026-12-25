@@ -108,6 +108,10 @@ make_clapfirst_plugins(
 if (WIN32) # clap-wrapper's Windows standalone uses C++/WinRT
 	target_link_libraries(Breadboard_standalone PRIVATE runtimeobject)
 endif()
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux") # an ID of its own; clap-wrapper gives all its apps the same one (see the plugin repo)
+	target_compile_definitions(Breadboard_standalone-clap-wrapper-standalone-lib PRIVATE STANDALONE_APP_ID="studio.plugincircuit.breadboard")
+	target_compile_options(Breadboard_standalone-clap-wrapper-standalone-lib PRIVATE "SHELL:-include ${BREADBOARD_PLUGIN_SOURCE_DIR}/cmake/standalone_app_id.h")
+endif()
 # clap-wrapper lists the plugins for the AUv2 once, when this helper is built: again when the list changes
 if (APPLE)
 	set_property(TARGET Breadboard_auv2-build-helper APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Factory.cpp)
@@ -192,6 +196,14 @@ foreach(kind synth fx midi app)
 			${BUN_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/upload-server.ts)
 	set_tests_properties(editor-${kind} PROPERTIES TIMEOUT 60 LABELS "breadboard;gui" ENVIRONMENT "${WINDOW_TEST_ENVIRONMENT}")
 endforeach()
+if (WIN32) # changes the display's scale: nothing else may run meanwhile
+	add_executable(breadboard-scale-test tests/scale_test_win.cpp tests/TestWindow_win.cpp)
+	target_include_directories(breadboard-scale-test PRIVATE ${BREADBOARD_CHOC_DIR} ${BREADBOARD_PLUGIN_SOURCE_DIR}/tests)
+	target_link_libraries(breadboard-scale-test PRIVATE clap)
+	add_dependencies(breadboard-scale-test Breadboard_clap)
+	add_test(NAME scale COMMAND breadboard-scale-test ${BREADBOARD_CLAP} ${CMAKE_BINARY_DIR}/scale-150.png)
+	set_tests_properties(scale PROPERTIES TIMEOUT 90 LABELS "breadboard;gui" RUN_SERIAL TRUE ENVIRONMENT "${WINDOW_TEST_ENVIRONMENT}")
+endif()
 # an agent's view: breadboard-mcp, launched as an agent does, against an open window
 add_test(NAME mcp COMMAND breadboard-editor-test ${BREADBOARD_CLAP} mcp
 	${BUN_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/mcp.test.ts)

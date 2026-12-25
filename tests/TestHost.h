@@ -117,6 +117,7 @@ struct TestHost {
 	const clap_plugin_state *state = nullptr;
 	const clap_plugin_params *params = nullptr;
 	std::atomic<bool> callback{false};
+	uint32_t askedWidth = 0, askedHeight = 0; // by the plugin's window
 	std::atomic<int> rescans{0}, valuesOut{0}, gestures{0};
 
 	std::thread audio;
@@ -177,6 +178,16 @@ struct TestHost {
 			.clear = [](const clap_host *, clap_id, clap_param_clear_flags) {},
 			.request_flush = [](const clap_host *) {},
 		};
+		static constexpr clap_host_gui hostGui = {
+			.resize_hints_changed = [](const clap_host *) {},
+			.request_resize = [](const clap_host *h, uint32_t w, uint32_t height) { // answered later, as REAPER does
+				of(h).askedWidth = w, of(h).askedHeight = height;
+				return true;
+			},
+			.request_show = [](const clap_host *) { return false; },
+			.request_hide = [](const clap_host *) { return false; },
+			.closed = [](const clap_host *, bool) {},
+		};
 		static constexpr clap_host_timer_support hostTimers = {
 			.register_timer = [](const clap_host *h, uint32_t, clap_id *id) {
 				static clap_id next = 0;
@@ -189,7 +200,7 @@ struct TestHost {
 			},
 		};
 		host = {CLAP_VERSION_INIT, this, app ? "CLAP-Wrapper-As-Standalone" : "test", "test", "", "1",
-		        [](const clap_host *, const char *id) -> const void * { return !std::strcmp(id, CLAP_EXT_PARAMS) ? (const void *)&hostParams : !std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) ? &hostTimers : nullptr; },
+		        [](const clap_host *, const char *id) -> const void * { return !std::strcmp(id, CLAP_EXT_PARAMS) ? (const void *)&hostParams : !std::strcmp(id, CLAP_EXT_GUI) ? (const void *)&hostGui : !std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) ? &hostTimers : nullptr; },
 		        [](const clap_host *) {}, [](const clap_host *) {}, [](const clap_host *h) { of(h).callback = true; }};
 		auto *factory = (const clap_plugin_factory *)entry(bundle)->get_factory(CLAP_PLUGIN_FACTORY_ID);
 		plugin = factory->create_plugin(factory, &host, ("studio.plugincircuit.breadboard." + (app ? "synth" : kind)).c_str());

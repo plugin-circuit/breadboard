@@ -79,6 +79,7 @@ Plugin::~Plugin() {
 bool Plugin::init() {
 	hostParams_ = (const clap_host_params *)host_->get_extension(host_, CLAP_EXT_PARAMS);
 	hostState_ = (const clap_host_state *)host_->get_extension(host_, CLAP_EXT_STATE);
+	hostGui_ = (const clap_host_gui *)host_->get_extension(host_, CLAP_EXT_GUI);
 	return true;
 }
 
@@ -951,7 +952,10 @@ struct Plugin::Glue {
 			of(p).published_.reset();
 			of(p).editor_.reset();
 		},
-		.set_scale = [](const clap_plugin *, double) { return false; },
+		.set_scale = [](const clap_plugin *p, double scale) {
+			if (of(p).editor_) of(p).editor_->setScale(scale);
+			return of(p).editor_ != nullptr;
+		},
 		.get_size = [](const clap_plugin *p, uint32_t *w, uint32_t *h) {
 			if (!of(p).editor_) return false;
 			*w = of(p).editor_->width;
@@ -963,9 +967,10 @@ struct Plugin::Glue {
 			*hints = {.can_resize_horizontally = true, .can_resize_vertically = true};
 			return true;
 		},
-		.adjust_size = [](const clap_plugin *, uint32_t *w, uint32_t *h) {
-			*w = std::max(*w, Editor::kMinWidth);
-			*h = std::max(*h, Editor::kMinHeight);
+		.adjust_size = [](const clap_plugin *p, uint32_t *w, uint32_t *h) {
+			const double scale = of(p).editor_ ? of(p).editor_->scale() : 1;
+			*w = std::max(*w, uint32_t(std::lround(Editor::kMinWidth * scale)));
+			*h = std::max(*h, uint32_t(std::lround(Editor::kMinHeight * scale)));
 			return true;
 		},
 		.set_size = [](const clap_plugin *p, uint32_t w, uint32_t h) {
