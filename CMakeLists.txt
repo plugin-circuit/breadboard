@@ -153,6 +153,10 @@ foreach(format clap vst3 auv2 standalone)
 			COMMAND codesign --force --sign - ${helper}/$<TARGET_FILE_NAME:breadboard-mcp>
 			COMMAND codesign --force --sign - $<TARGET_FILE_DIR:${target}>/../..
 			VERBATIM)
+		# configuring again may write a new Info.plist without linking: sign that, too
+		add_custom_target(sign-${target} ALL VERBATIM
+			COMMAND sh -c "codesign --verify --deep --strict \"$1\" 2>/dev/null || codesign --force --sign - \"$1\"" sign $<TARGET_FILE_DIR:${target}>/../..)
+		add_dependencies(sign-${target} ${target})
 	endif()
 endforeach()
 
@@ -168,7 +172,7 @@ if (APPLE) # cmake --build build --target install-plugins: for the DAWs of this 
 			COMMAND ditto ${CMAKE_BINARY_DIR}/plugins/Breadboard.${suffix} ${user_plugins}/${folder}/Breadboard.${suffix})
 	endforeach()
 	add_custom_target(install-plugins ${install_commands} VERBATIM)
-	add_dependencies(install-plugins Breadboard_clap Breadboard_vst3 Breadboard_auv2)
+	add_dependencies(install-plugins sign-Breadboard_clap sign-Breadboard_vst3 sign-Breadboard_auv2)
 endif()
 
 # --- tests -------------------------------------------------------------------------------------------------------
