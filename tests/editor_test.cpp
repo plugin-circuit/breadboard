@@ -154,6 +154,7 @@ int main(int argc, char **argv) {
 		};
 		wait("the interface is restored", [&] { return js(web, "document.body.dataset.view + document.querySelectorAll('#custom iframe').length") == "custom1"; });
 		CHECK(js(web, "document.querySelector('meta[name=token]') === null") == "1", "the page keeps its secret");
+		std::vector<std::string> pages; // both before either is shown: on Windows our scripts could then land in the shown one
 		for (const char *shape : {"own", "square"}) { // the agent's page, then our sliders in a shape
 			const bool own = !std::strcmp(shape, "own");
 			if (!own) {
@@ -171,10 +172,12 @@ int main(int argc, char **argv) {
 			pump(0.3);
 			CHECK(unpack(home / (std::string(shape) + ".wclap.tar.gz")));
 
+			pages.push_back(contents(home / "index.html"));
+			CHECK(!pages.back().empty(), "the bundle has the page");
+			CHECK(own || pages.back().find("content=\"480x480\"") != std::string::npos, "it opens as a square");
+		}
+		for (const auto &page : pages) {
 			// the published page, with a plugin that answers as the adapter does: half way up, then what the page sets
-			const std::string page = contents(home / "index.html");
-			CHECK(!page.empty(), "the bundle has the page");
-			CHECK(own || page.find("content=\"480x480\"") != std::string::npos, "it opens as a square");
 			std::string literal = "\""; // the page as a string in a script
 			for (char c : page) {
 				if (c == '"' || c == '\\') literal += '\\';
