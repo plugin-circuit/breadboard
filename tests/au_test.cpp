@@ -26,6 +26,25 @@
 static constexpr UInt32 kFrames = 256;
 static std::vector<std::vector<UInt8>> sent;
 
+// The bundle must name the plugin, or no DAW finds it
+static void checkListed(const char *bundle, int index, OSType type) {
+	auto url = CFURLCreateFromFileSystemRepresentation(nullptr, reinterpret_cast<const UInt8 *>(bundle), CFIndex(std::string(bundle).size()), true);
+	auto info = CFBundleCopyInfoDictionaryForURL(url);
+	auto list = info ? static_cast<CFArrayRef>(CFDictionaryGetValue(info, CFSTR("AudioComponents"))) : nullptr;
+	CHECK(list && index < CFArrayGetCount(list), "no plugin %d in Info.plist", index);
+	auto entry = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(list, index));
+	const auto text = [&](CFStringRef key) {
+		char buffer[256] = "";
+		auto value = static_cast<CFStringRef>(CFDictionaryGetValue(entry, key));
+		CHECK(value && CFStringGetCString(value, buffer, sizeof(buffer), kCFStringEncodingUTF8));
+		return std::string(buffer);
+	};
+	const char code[] = {char(type >> 24), char(type >> 16), char(type >> 8), char(type), 0};
+	CHECK(text(CFSTR("type")) == code && text(CFSTR("factoryFunction")) == "wrapAsAUV2_inst" + std::to_string(index) + "Factory");
+	CFRelease(info);
+	CFRelease(url);
+}
+
 static AudioUnit open(void *library, int index, OSType type, OSType subtype) {
 	const auto name = "wrapAsAUV2_inst" + std::to_string(index) + "Factory";
 	auto factory = reinterpret_cast<AudioComponentFactoryFunction>(dlsym(library, name.c_str()));
@@ -61,6 +80,9 @@ static float render(AudioUnit unit, double at) {
 
 int main(int argc, char **argv) {
 	CHECK(argc == 6);
+	checkListed(argv[1], std::atoi(argv[3]), kAudioUnitType_MusicDevice);
+	checkListed(argv[1], std::atoi(argv[4]), kAudioUnitType_Effect);
+	checkListed(argv[1], std::atoi(argv[5]), kAudioUnitType_MIDIProcessor);
 	void *library = dlopen((std::string(argv[1]) + "/Contents/MacOS/" + argv[2]).c_str(), RTLD_NOW);
 	CHECK(library, "%s", dlerror());
 

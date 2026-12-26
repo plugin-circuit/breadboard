@@ -154,8 +154,14 @@ foreach(format clap vst3 auv2 standalone)
 			COMMAND codesign --force --sign - ${helper}/$<TARGET_FILE_NAME:breadboard-mcp>
 			COMMAND codesign --force --sign - $<TARGET_FILE_DIR:${target}>/../..
 			VERBATIM)
-		# configuring again may write a new Info.plist without linking: sign that, too
+		# configuring again writes CMake's own Info.plist without linking: put ours back and sign that, too
+		set(info $<TARGET_FILE_DIR:${target}>/../Info.plist)
+		set(restore)
+		if (format STREQUAL "auv2") # names the plugins: without it no DAW finds them
+			set(restore COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/${target}-build-helper-output/auv2_Info.plist ${info})
+		endif()
 		add_custom_target(sign-${target} ALL VERBATIM
+			${restore}
 			COMMAND sh -c "codesign --verify --deep --strict \"$1\" 2>/dev/null || codesign --force --sign - \"$1\"" sign $<TARGET_FILE_DIR:${target}>/../..)
 		add_dependencies(sign-${target} ${target})
 	endif()
