@@ -1,4 +1,4 @@
-// Syntax colours for Faust.
+// Faust in the editor, and the colours of both editors.
 import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language"
 import { tags } from "@lezer/highlight"
 
@@ -38,7 +38,7 @@ const language = StreamLanguage.define<{ comment: boolean }>({
   languageData: { commentTokens: { line: "//", block: { open: "/*", close: "*/" } } },
 })
 
-const colours = HighlightStyle.define([
+export const colours = HighlightStyle.define([
   { tag: tags.comment, color: "var(--c-text-faint)", fontStyle: "italic" },
   { tag: tags.string, color: "var(--p-teal-300)" },
   { tag: tags.number, color: "var(--p-rose-300)" },
@@ -46,6 +46,11 @@ const colours = HighlightStyle.define([
   { tag: tags.keyword, color: "var(--p-violet-300)", fontWeight: "600" },
   { tag: tags.atom, color: "var(--p-violet-400)" },
   { tag: tags.namespace, color: "var(--p-indigo-400)" },
+  // the graphics' HTML, CSS and JavaScript
+  { tag: [tags.tagName, tags.propertyName], color: "var(--p-indigo-300)" },
+  { tag: [tags.attributeName, tags.className, tags.labelName], color: "var(--p-violet-400)" },
+  { tag: [tags.unit, tags.bool, tags.null, tags.color], color: "var(--p-rose-300)" },
+  { tag: [tags.documentMeta, tags.angleBracket], color: "var(--c-text-faint)" },
 ])
 
 export const faust = [language, syntaxHighlighting(colours)]

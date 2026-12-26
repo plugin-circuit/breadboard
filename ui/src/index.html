@@ -11,44 +11,63 @@
   <body>
     <header>
       <h1>Breadboard</h1>
-      <select id="examples" aria-label="Load an example"></select>
+      <button type="button" id="back" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4L6 8l4 4" /></svg>Done</button>
       <span id="patch"></span>
       <span id="status" role="status"></span>
-      <button type="button" id="new">New</button>
-      <button type="button" id="agents">Agents</button>
-      <button type="button" id="publish-button">Publish</button>
-      <label><input type="checkbox" id="auto" checked /> Run as I type</label>
-      <button type="button" id="run" title="Cmd+Enter">Run</button>
+      <div class="overview-only">
+        <select id="examples" aria-label="Load an example"></select>
+        <button type="button" id="new">New</button>
+        <button type="button" id="agents">Agents</button>
+        <button type="button" id="publish-button">Publish</button>
+      </div>
+      <div class="sound-only">
+        <label><input type="checkbox" id="auto" checked /> Run as I type</label>
+        <button type="button" id="run" title="Cmd+Enter">Run</button>
+      </div>
     </header>
     <main>
-      <section id="editor" aria-label="Faust code"></section>
+      <section id="editor" aria-label="Sound code"></section>
+      <section id="graphics" aria-label="Graphics">
+        <div class="bar">
+          <fieldset class="tabs" aria-label="Interface">
+            <button type="button" data-view="generic">Sliders</button>
+            <button type="button" data-view="custom">Own design</button>
+          </fieldset>
+          <select id="visual" aria-label="Live view">
+            <option value="off">No live view</option>
+            <option value="wave">Waveform</option>
+            <option value="spectrum">Spectrum</option>
+          </select>
+        </div>
+        <p id="graphics-note" class="empty">
+          The sliders come from your sound code. Choose Own design to draw the interface yourself.
+        </p>
+        <div id="page-editor"></div>
+      </section>
       <aside>
         <div id="interface">
-          <div class="bar">
-            <fieldset class="tabs" aria-label="Interface">
-              <button type="button" data-view="generic">Generic</button>
-              <button type="button" data-view="custom">Custom</button>
-            </fieldset>
-            <select id="visual" aria-label="Live view">
-              <option value="off">No live view</option>
-              <option value="wave">Waveform</option>
-              <option value="spectrum">Spectrum</option>
-            </select>
-            <label id="hide-code-label"><input type="checkbox" id="hide-code" /> Hide code</label>
-          </div>
           <canvas id="scope" hidden></canvas>
           <div id="controls"></div>
           <div id="custom">
-            <p id="custom-empty" class="empty">
-              No interface of its own yet. Connect an agent and ask it for one, for example "Make an interface with big
-              knobs and a spectrum".
-            </p>
+            <p id="custom-empty" class="empty">No design of its own yet.</p>
             <pre id="custom-error" hidden></pre>
           </div>
         </div>
         <div id="meter" aria-hidden="true"><i></i><i></i></div>
       </aside>
     </main>
+    <nav id="parts" aria-label="Parts of your plugin">
+      <button type="button" data-panel="sound">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3l2.5-7 4 14 3-10 1.8 3H21" /></svg>
+        <span><b>Sound</b><small id="sound-note"></small></span>
+        <svg class="go" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
+      </button>
+      <button type="button" data-panel="graphics">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="9" r="4.5" /><path d="M8 4.5V8M15 6h6M15 11h6M4 18h17" /></svg>
+        <span><b>Graphics</b><small id="graphics-kind"></small></span>
+        <svg class="go" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
+      </button>
+    </nav>
     <pre id="error" hidden></pre>
     <div id="keys" hidden></div>
     <dialog id="start" aria-labelledby="start-title">

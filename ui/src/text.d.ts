@@ -1,3 +1,7 @@
+declare module "*.html" {
+  const page: string
+  export default page
+}
 declare module "*.dsp" {
   const source: string
   export default source

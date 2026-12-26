@@ -118,6 +118,11 @@ int main(int argc, char **argv) {
 	const std::string second = kind == "fx" ? "Tremolo" : kind == "midi" ? "Chord" : "Pluck";
 	h.playing = kind == "midi";
 	waitFor("first patch plays", [&] { return text("patch") == first; });
+	CHECK(js(web, "document.getElementById('editor').offsetHeight + document.getElementById('graphics').offsetHeight") == "0", "no code until it is asked for");
+	if (!mcp) snapshot("-overview");
+	click("[data-panel=sound]");
+	CHECK(js(web, "document.getElementById('editor').offsetHeight > 0") == "1");
+	pump(0.2);
 	if (mcp) {
 		// what the agent is told the user does
 		js(web, "{const s = [...document.querySelectorAll('.control')].find(c => c.textContent.includes('Cutoff')).querySelector('input'); "

@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- Your plugin's own look. It may use anything a web page can, but load nothing from outside itself. -->
+<meta name="plugin-size" content="640x400">
+<style>
+  body { margin: 0; height: 100vh; display: grid; place-content: center; gap: 28px; background: #0d0b10; color: #f7f6fb; font: 13px system-ui; }
+  #knobs { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px; }
+  .knob { width: 84px; text-align: center; touch-action: none; cursor: ns-resize; user-select: none; -webkit-user-select: none; }
+  .dial { width: 64px; height: 64px; margin: 0 auto 10px; border-radius: 50%; background: #232027; position: relative; transform: rotate(var(--turn)); }
+  .dial::after { content: ""; position: absolute; left: 30px; top: 7px; width: 4px; height: 18px; border-radius: 2px; background: #a98fd5; }
+</style>
+<div id="knobs"></div>
+<script>
+for (const p of plugin.params) {
+  const knob = document.createElement("div")
+  knob.className = "knob"
+  const dial = document.createElement("div")
+  dial.className = "dial"
+  knob.append(dial, p.name)
+  document.getElementById("knobs").append(knob)
+
+  let value = p.default
+  let grabbed = null
+  knob.onpointerdown = (e) => {
+    knob.setPointerCapture(e.pointerId)
+    grabbed = { y: e.clientY, value }
+    plugin.begin(p.id)
+  }
+  knob.onpointermove = (e) => {
+    if (!grabbed) return
+    const moved = ((grabbed.y - e.clientY) / 160) * (p.max - p.min)
+    plugin.set(p.id, Math.min(p.max, Math.max(p.min, grabbed.value + moved)))
+  }
+  knob.onlostpointercapture = () => {
+    grabbed = null
+    plugin.end(p.id)
+  }
+  plugin.onState((state) => {
+    value = state.values[p.id]
+    dial.style.setProperty("--turn", `${-135 + (270 * (value - p.min)) / (p.max - p.min)}deg`)
+  })
+}
+</script>

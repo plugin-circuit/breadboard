@@ -121,6 +121,7 @@ export function setUpInterface(options: { levels: () => [number, number]; canPla
 
   let values: number[] = []
   let turned: ((control: string) => void) | null = null
+  let changed: ((now: Interface) => void) | null = null
 
   function show(next: Partial<Interface>, save = true) {
     const before = now
@@ -130,6 +131,7 @@ export function setUpInterface(options: { levels: () => [number, number]; canPla
     visual.value = now.visual
     canvas.hidden = now.visual === "off"
     if (save) void host.saveInterface(now)
+    changed?.(now)
     if (before.ui !== now.ui || before.view !== now.view || !save) void openFrame()
   }
   for (const tab of tabs)
@@ -138,9 +140,6 @@ export function setUpInterface(options: { levels: () => [number, number]; canPla
     })
   visual.addEventListener("change", () => {
     if (isVisual(visual.value)) show({ visual: visual.value })
-  })
-  get<HTMLInputElement>("hide-code").addEventListener("change", (event) => {
-    document.body.toggleAttribute("data-wide", (event.target as HTMLInputElement).checked)
   })
 
   // --- the live view ---------------------------------------------------------------------------------------------
@@ -208,6 +207,11 @@ export function setUpInterface(options: { levels: () => [number, number]; canPla
       show(saved, false)
     },
     start: () => void live(),
+    onChanged(listener: (now: Interface) => void) {
+      changed = listener
+    },
+    /** The user edits the page. */
+    write: (page: string) => show({ ui: page }),
     onTurned(listener: (control: string) => void) {
       turned = listener
     },

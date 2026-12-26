@@ -1,4 +1,6 @@
 import { indentWithTab } from "@codemirror/commands"
+import { html } from "@codemirror/lang-html"
+import { syntaxHighlighting } from "@codemirror/language"
 import { EditorState, StateEffect, StateField, Transaction } from "@codemirror/state"
 import { Decoration, type DecorationSet, EditorView, keymap } from "@codemirror/view"
 import { basicSetup } from "codemirror"
@@ -10,10 +12,11 @@ import pluck from "../examples/pluck.dsp" with { type: "text" }
 import tremolo from "../examples/tremolo.dsp" with { type: "text" }
 import type { Bundle, Kind } from "./compile"
 import type { CompileReply, CompileRequest } from "./compiler.worker"
-import { faust } from "./faust-language"
+import { colours, faust } from "./faust-language"
 import { type AgentRequest, base64, type Control, host, type Phase, type UserContext } from "./host"
 import { setUpInterface } from "./interface"
 import { declared, setUpPublishing } from "./publish"
+import starter from "./starter.html" with { type: "text" }
 
 const byId = <T extends HTMLElement>(id: string) => {
   const element = document.getElementById(id)
@@ -34,6 +37,8 @@ function say(text: string, kind: "" | "ok" | "error" = "") {
 function showError(text: string) {
   errorBox.hidden = !text
   errorBox.textContent = text
+  byId("sound-note").textContent = text ? "Has an error" : "How it sounds"
+  byId("sound-note").dataset.kind = text ? "error" : ""
   if (text) say("Not running: the last working version keeps playing", "error")
 }
 
@@ -100,6 +105,44 @@ function setSource(text: string) {
   clearTimeout(typing)
 }
 
+// --- the parts: the plugin as it looks, and the code of its sound or graphics when the user opens it --------------------
+
+type Panel = "" | "sound" | "graphics"
+const PANELS: Record<Panel, string> = { "": "Plugin", sound: "Sound code", graphics: "Graphics code" }
+let panel: Panel = ""
+
+let drawing: ReturnType<typeof setTimeout> | undefined
+const pageEditor = new EditorView({
+  parent: byId("page-editor"),
+  state: EditorState.create({
+    extensions: [
+      keymap.of([indentWithTab]),
+      basicSetup,
+      html(),
+      syntaxHighlighting(colours),
+      theme,
+      EditorView.updateListener.of((update) => {
+        if (!update.docChanged || !update.transactions.some((t) => t.annotation(Transaction.userEvent))) return
+        clearTimeout(drawing)
+        drawing = setTimeout(() => ui.write(pageEditor.state.doc.toString()), 400)
+      }),
+    ],
+  }),
+})
+
+function open(next: Panel) {
+  panel = next
+  document.body.dataset.panel = next
+  byId("back").hidden = !next
+  const shown = next === "sound" ? editor : next === "graphics" ? pageEditor : null
+  shown?.requestMeasure() // it had no size while hidden
+  shown?.focus()
+}
+for (const button of document.querySelectorAll<HTMLButtonElement>("[data-panel]"))
+  button.addEventListener("click", () => open(button.dataset.panel === "sound" ? "sound" : "graphics"))
+byId("back").addEventListener("click", () => open(""))
+open("")
+
 // --- AI agents (docs: README.md, "Agents") -------------------------------------------------------------------------
 
 // Names a text, so an agent can't overwrite code it hasn't read (FNV-1a)
@@ -126,7 +169,7 @@ function userContext(): UserContext {
   const { from, to, head, empty } = selection.main
   const open = document.querySelector<HTMLDialogElement>("dialog[open]")
   return {
-    view: open?.querySelector("h2")?.textContent ?? "Code editor",
+    view: open?.querySelector("h2")?.textContent ?? PANELS[panel],
     cursorLine: doc.lineAt(head).number,
     ...(!empty && {
       selection: { fromLine: doc.lineAt(from).number, toLine: doc.lineAt(to).number, text: doc.sliceString(from, to) },
@@ -186,8 +229,8 @@ let misplaced = "" // why the patch can't do its work in this plugin
 const bundles = new Map<number, { resolve: (bundle: Bundle) => void; reject: (error: Error) => void }>()
 
 function bundle(text: string, id: string): Promise<Bundle> {
-  const { view, ui: html } = ui.now()
-  const page = view === "custom" && html ? html : undefined
+  const { view, ui: own } = ui.now()
+  const page = view === "custom" && own ? own : undefined
   worker.postMessage({
     id: ++latest,
     source: text,
@@ -277,7 +320,10 @@ function showControls(controls: Control[]) {
     input.max = String(control.max)
     input.step = control.stepped ? "1" : "any"
     const slot = document.createElement("small")
-    slot.textContent = control.slot < 0 ? "not automatable (all 32 used)" : `DAW parameter ${control.slot + 1}`
+    slot.textContent =
+      control.slot < 0
+        ? "not automatable (all 32 used)"
+        : `${hello.embedded ? "Macro" : "DAW parameter"} ${control.slot + 1}`
     const send = (phase: Phase) => {
       turned = { control: control.name, at: performance.now() }
       void host.edit(generation, index, input.valueAsNumber, phase)
@@ -334,6 +380,8 @@ async function poll() {
     ui.news(state)
     sliders.forEach(({ input, output }, i) => {
       if (i !== held) input.value = String(state.values[i])
+      const at = (input.valueAsNumber - Number(input.min)) / (Number(input.max) - Number(input.min))
+      input.style.setProperty("--fill", `${at * 100}%`)
       output.textContent = state.texts[i] ?? ""
     })
     if (state.error !== failed) {
@@ -417,6 +465,12 @@ const EXAMPLES: Record<Kind, Record<string, string>> = {
   effect: { "Dub Echo": echo, Tremolo: tremolo },
   midi: { Arp: arp, Chord: chord },
 }
+const ABOUT: Record<string, string> = {
+  "Ladder Synth": "Two detuned saws through a ladder filter",
+  Pluck: "A plucked string",
+  "Dub Echo": "A delay that gets darker with each repeat",
+  Tremolo: "Moves the volume up and down",
+}
 const isKind = (text: string | undefined): text is Kind => text !== undefined && text in KINDS
 
 const hello = await host.hello()
@@ -432,6 +486,14 @@ const ui = setUpInterface({
 ui.onTurned((control) => {
   turned = { control, at: performance.now() }
 })
+ui.onChanged((now) => {
+  byId("graphics-kind").textContent = now.view === "custom" ? "Your own design" : "Sliders"
+  if (now.view === "custom" && !now.ui) return ui.write(starter)
+  if (pageEditor.state.doc.toString() === now.ui) return
+  clearTimeout(drawing)
+  pageEditor.dispatch({ changes: { from: 0, to: pageEditor.state.doc.length, insert: now.ui } })
+})
+showError("")
 ui.restore(hello.interface)
 if (!hello.app && hello.home === "midi") byId("visual").hidden = true // it makes no sound
 
@@ -474,6 +536,27 @@ for (const button of startDialog.querySelectorAll<HTMLButtonElement>("[data-kind
     startDialog.close()
     begin(Object.values(EXAMPLES[kind])[0] ?? "")
   })
+}
+if (hello.embedded) {
+  // the DAW track has settled the kind: choose what to start from
+  byId("start-title").textContent = `Start your ${hello.home === "synth" ? "synth" : "effect"} from`
+  startDialog.querySelector(".kinds")?.replaceChildren(
+    ...Object.entries(EXAMPLES[hello.home]).map(([name, code]) => {
+      const button = document.createElement("button")
+      button.type = "button"
+      button.dataset.example = name
+      const title = document.createElement("b")
+      title.textContent = name
+      const about = document.createElement("span")
+      about.textContent = ABOUT[name] ?? ""
+      button.append(title, about)
+      button.addEventListener("click", () => {
+        startDialog.close()
+        begin(code)
+      })
+      return button
+    }),
+  )
 }
 const others = (Object.keys(PLUGINS) as Kind[]).filter((kind) => kind !== hello.home)
 byId("start-note").textContent = hello.app

@@ -64,13 +64,15 @@ Circuit (`POST /v1/uploads`, see the website repo's `docs/API.md`).
 
 ## Interface
 
-Next to the code the patch shows its interface (`ui/src/interface.ts`):
+The window opens on the patch's interface (`ui/src/interface.ts`). Its two parts, Sound and Graphics, open their code next to
+it. Graphics is one of:
 
-- **Generic:** a slider per control, and if you like a live waveform or spectrum of the output.
-- **Custom:** an HTML page that a connected agent wrote. It reads and turns the controls, plays notes, and gets levels,
-  waveform and spectrum about 30 times a second through a global `plugin` (`ui/src/custom/api.ts`).
+- **Sliders:** one per control, and if you like a live waveform or spectrum of the output.
+- **Own design:** an HTML page that you or a connected agent wrote; it starts from `ui/src/starter.html`. It reads and turns
+  the controls, plays notes, and gets levels, waveform and spectrum about 30 times a second through a global `plugin`
+  (`ui/src/custom/api.ts`).
 
-Both are saved with the DAW project. "Publish" takes the custom page along while Custom is chosen; it gets
+Both are saved with the DAW project. "Publish" takes the custom page along while Own design is chosen; it gets
 the same things from the published plugin.
 
 A project can bring a page somebody else wrote, so it runs isolated: a sandboxed frame without network access, which can't
