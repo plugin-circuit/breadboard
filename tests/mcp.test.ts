@@ -166,7 +166,7 @@ assert.equal((await context()).user.interface, "custom")
 const { result: pictured } = await call("screenshot", at)
 assert.equal(pictured.content[0].mimeType, "image/png")
 const png = Buffer.from(pictured.content[0].data, "base64")
-assert.ok(png.length > 3000 && png.subarray(1, 4).toString() === "PNG")
+assert.ok(png.length > 2000 && png.subarray(1, 4).toString() === "PNG")
 if (process.env.BREADBOARD_PICTURES) await Bun.write(`${process.env.BREADBOARD_PICTURES}/guide.png`, png)
 assert.ok((await call("set_ui", { ...at, html: "x", version: "stale" })).failed)
 

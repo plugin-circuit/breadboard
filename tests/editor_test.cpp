@@ -315,7 +315,8 @@ int main(int argc, char **argv) {
 	waitFor("the renamed patch runs", [&] { return text("patch") == "Test One"; });
 
 	// typing a mistake: reported, and the last patch plays on
-	js(web, "document.querySelector('.cm-content').focus(); document.execCommand('insertText', false, 'oops ((')");
+	// with the caret in the code, as after a click: Chromium leaves it in the closed dialog
+	js(web, "{const c = document.querySelector('.cm-content'); c.focus(); getSelection().collapse(c.firstChild, 0); document.execCommand('insertText', false, 'oops ((')}; 0");
 	waitFor("the mistake is reported", [&] { return js(web, "document.getElementById('error').hidden") == "0"; });
 	std::fprintf(stderr, "error shown: %s\n", text("error").c_str());
 	from = h.position();
