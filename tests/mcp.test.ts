@@ -90,8 +90,8 @@ const command = (...words: string[]) => {
 }
 const own = `instance=${open.instance}`
 const guide = command("guide")
-assert.equal(guide.exitCode, 0)
-for (const tool of tools) assert.ok(guide.out.includes(`## ${tool.name}\n`), tool.name)
+assert.equal(guide.exitCode, 0, guide.problem)
+for (const tool of tools) assert.ok(guide.out.includes(`## ${tool.name}\n`), `${tool.name} is missing in ${guide.out.length} characters: ${guide.out.slice(-200)} | ${guide.problem}`)
 assert.equal(JSON.parse(command("call", "get_context", own).out).version, version)
 assert.match(command("call", "get_code", own).out, /Ladder Synth/)
 assert.equal(command("call", "set_control", own, "name=Resonance", "value=0.2").exitCode, 0)

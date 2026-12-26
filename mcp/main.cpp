@@ -402,6 +402,13 @@ Value handle(const std::string &method, const ValueView &params) {
 
 // ---- the same tools as commands, for agents that have a terminal but no MCP server set up -----------------------
 
+// an agent must not take half an answer for a whole one
+int written() {
+	if (std::cout.flush()) return 0;
+	std::cerr << "The output couldn't be written\n";
+	return 1;
+}
+
 int printGuide(const std::string &self) {
 	std::cout << "# Breadboard\n\n" << kInstructions << "\n\n"
 	          << "Run a tool with: '" << self << "' call <tool> [name=value]...\n"
@@ -416,7 +423,7 @@ int printGuide(const std::string &self) {
 			std::cout << "- " << p.name << " (" << textOf(p.value, "type") << ") " << textOf(p.value, "description") << "\n";
 		}
 	}
-	return 0;
+	return written();
 }
 
 Value argumentsFrom(const std::string &tool, const std::vector<std::string> &words) {
@@ -461,7 +468,7 @@ int runTool(const std::vector<std::string> &words) {
 				throw ToolError{"The picture couldn't be saved to " + platform::text(file)};
 			std::cout << "Saved to " << platform::text(file) << "\n";
 		}
-		return 0;
+		return written();
 	} catch (const ToolError &e) {
 		std::cerr << e.message << "\n";
 	} catch (const Failure &e) {
