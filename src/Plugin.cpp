@@ -191,6 +191,7 @@ bool Plugin::save(const clap_ostream *stream) {
 	s.ui = ui_;
 	s.view = view_;
 	s.visual = visual_;
+	s.shape = shape_;
 	s.slots = slots_;
 	for (uint32_t i = 0; i < kNumSlots; ++i) s.values[i] = slotValues_[i];
 	if (latest_) {
@@ -227,6 +228,7 @@ bool Plugin::load(const clap_istream *stream) {
 	ui_ = s->ui;
 	view_ = s->view;
 	visual_ = s->visual;
+	shape_ = s->shape;
 	slots_ = slots;
 	error_.clear();
 	++revision_;
@@ -381,6 +383,7 @@ choc::value::Value Plugin::request(const std::string &command, const choc::value
 		ui_ = text("ui");
 		view_ = text("view");
 		visual_ = text("visual");
+		shape_ = text("shape");
 		if (hostState_) hostState_->mark_dirty(host_);
 	} else if (command == "screenshot") {
 		takeScreenshot(args);
@@ -440,7 +443,7 @@ choc::value::Value Plugin::describeSong() const {
 	return choc::value::createObject({}, "playing", songPlays_.load(std::memory_order_relaxed), "tempo", songTempo_.load(std::memory_order_relaxed));
 }
 
-choc::value::Value Plugin::describeInterface() const { return choc::value::createObject({}, "ui", ui_, "view", view_, "visual", visual_); }
+choc::value::Value Plugin::describeInterface() const { return choc::value::createObject({}, "ui", ui_, "view", view_, "visual", visual_, "shape", shape_); }
 
 void Plugin::takeScreenshot(const choc::value::ValueView &area) {
 	if (!editor_ || !agent_) return;

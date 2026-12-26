@@ -3,6 +3,7 @@
 // can't touch this page, load anything, or (Editor_mac.mm, `token`) talk to the plugin except through the messages below.
 import { customDocument, withScriptsApart } from "./custom/document"
 import type { FromFrame, ToFrame } from "./custom/frame"
+import { isShape, SHAPES, slidersPage } from "./custom/sliders"
 import { spectrumOf } from "./custom/spectrum"
 import { type Control, host, type Interface, type Poll, type Screenshot } from "./host"
 
@@ -15,9 +16,10 @@ export function setUpInterface(options: { levels: () => [number, number]; canPla
   const empty = get("custom-empty")
   const problem = get("custom-error")
   const visual = get<HTMLSelectElement>("visual")
+  const shape = get<HTMLSelectElement>("shape")
   const canvas = get<HTMLCanvasElement>("scope")
   const tabs = [...document.querySelectorAll<HTMLButtonElement>("[data-view]")]
-  let now: Interface = { ui: "", view: "generic", visual: "off" }
+  let now: Interface = { ui: "", view: "generic", visual: "off", shape: "auto" }
   let controls: Control[] = []
   let generation = 0
   let frame: HTMLIFrameElement | null = null
@@ -130,6 +132,10 @@ export function setUpInterface(options: { levels: () => [number, number]; canPla
     document.body.dataset.view = now.view
     visual.value = now.visual
     canvas.hidden = now.visual === "off"
+    shape.value = now.shape
+    document.body.dataset.shape = now.shape
+    const [width, height] = now.shape === "auto" ? [1, 1] : SHAPES[now.shape]
+    document.body.style.setProperty("--ratio", String(width / height))
     if (save) void host.saveInterface(now)
     changed?.(now)
     if (before.ui !== now.ui || before.view !== now.view || !save) void openFrame()
@@ -140,6 +146,10 @@ export function setUpInterface(options: { levels: () => [number, number]; canPla
     })
   visual.addEventListener("change", () => {
     if (isVisual(visual.value)) show({ visual: visual.value })
+  })
+
+  shape.addEventListener("change", () => {
+    if (isShape(shape.value)) show({ shape: shape.value })
   })
 
   // --- the live view ---------------------------------------------------------------------------------------------
@@ -232,6 +242,11 @@ export function setUpInterface(options: { levels: () => [number, number]; canPla
     /** The code was replaced by another patch: its page doesn't fit any more, but stays until there is a new one. */
     newPatch: () => show({ view: "generic" }),
     now: () => now,
+    /** What a published plugin shows; nothing if the host's own sliders do. */
+    page(): string {
+      if (now.view === "custom") return now.ui
+      return now.shape === "auto" ? "" : slidersPage(now.shape, now.visual)
+    },
     errors: () => errors,
     async set(ui: string): Promise<string[]> {
       if (now.ui === ui && now.view === "custom") void openFrame()

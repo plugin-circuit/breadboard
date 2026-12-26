@@ -61,6 +61,7 @@ bool writeState(const SavedState &state, const clap_ostream *stream) {
 	json.addMember("ui", state.ui);
 	json.addMember("view", state.view);
 	json.addMember("visual", state.visual);
+	json.addMember("shape", state.shape);
 	json.addMember("slots", choc::value::createArray(kNumSlots, [&](uint32_t i) { return state.slots[i]; }));
 	json.addMember("values", choc::value::createArray(kNumSlots, [&](uint32_t i) { return state.values[i]; }));
 	const auto text = choc::json::toString(json);
@@ -87,6 +88,7 @@ std::optional<SavedState> readState(const clap_istream *stream) {
 		optional("ui", state.ui);
 		optional("view", state.view);
 		optional("visual", state.visual);
+		optional("shape", state.shape);
 		const auto slots = json["slots"], values = json["values"];
 		for (uint32_t i = 0; i < kNumSlots; ++i) {
 			if (slots.isArray() && i < slots.size()) state.slots[i] = slots[i].getWithDefault<int64_t>(kNoControl);

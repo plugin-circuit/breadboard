@@ -3,7 +3,7 @@
 Write a synth, audio effect or MIDI effect in [Faust](https://faust.grame.fr) inside the DAW and hear it on the track while you type.
 Prototype for macOS, Windows and Linux, tested in real DAWs on none of them yet. Licensed under the [GNU AGPL, version 3](LICENSE).
 The examples a patch starts from are under [MIT-0](ui/examples/LICENSE): what you make from them is yours.
-So is the script that a published custom interface contains ([MIT-0](ui/src/custom/LICENSE)).
+So is what a published interface contains besides your own work ([MIT-0](ui/src/custom/LICENSE)).
 
 ## Build
 
@@ -67,8 +67,9 @@ Circuit (`POST /v1/uploads`, see the website repo's `docs/API.md`).
 The window opens on the patch's interface (`ui/src/interface.ts`). Its two parts, Sound and Graphics, open their code next to
 it. Graphics is one of:
 
-- **Sliders:** one per control, and if you like a live waveform or spectrum of the output.
-- **Own design:** an HTML page that you or a connected agent wrote; it starts from `ui/src/starter.html`. It reads and turns
+- **Sliders:** one per control, and if you like a live waveform or spectrum of the output. With a shape (square, wide…) the
+  published plugin opens with them in a window of that shape (`ui/src/custom/sliders.html`); without, the host shows its own.
+- **Own design:** an HTML page that you or a connected agent wrote; it starts from `ui/src/custom/starter.html`. It reads and turns
   the controls, plays notes, and gets levels, waveform and spectrum about 30 times a second through a global `plugin`
   (`ui/src/custom/api.ts`).
 

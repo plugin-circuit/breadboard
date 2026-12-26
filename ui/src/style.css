@@ -148,7 +148,7 @@ main {
 }
 [data-view="custom"] #graphics-note,
 [data-view="generic"] #page-editor,
-[data-view="custom"] #visual {
+[data-view="custom"] :is(#visual, #shape) {
   display: none;
 }
 /* the plugin as it looks, with its parts below; a part opens its code beside it */
@@ -180,6 +180,29 @@ body:not([data-panel="sound"]) .sound-only {
 #back svg {
   width: 16px;
   height: 16px;
+}
+/* the sliders in the shape of the published plugin's window, as large as fits */
+[data-view="generic"]:not([data-shape="auto"]) aside {
+  position: relative;
+  container-type: size;
+  align-items: center;
+  justify-content: center;
+  background: none;
+}
+[data-view="generic"]:not([data-shape="auto"]) #interface {
+  flex: none;
+  width: min(100cqw - 48px, (100cqh - 4px) * var(--ratio));
+  aspect-ratio: var(--ratio);
+  border-radius: 14px;
+  background: var(--c-surface);
+}
+[data-view="generic"]:not([data-shape="auto"]) #controls {
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  align-content: space-evenly;
+}
+[data-view="generic"]:not([data-shape="auto"]) #meter {
+  position: absolute;
+  inset: 0 0 0 auto;
 }
 #parts {
   display: grid;

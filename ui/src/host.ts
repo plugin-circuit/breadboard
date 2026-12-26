@@ -1,5 +1,6 @@
 // The plugin side of the page (src/Page.cpp binds `breadboardRequest`).
 import type { Kind } from "./compile"
+import type { Shape } from "./custom/sliders"
 
 export type Control = {
   id: number
@@ -43,6 +44,7 @@ export type Interface = {
   ui: string // the custom page's HTML
   view: "generic" | "custom"
   visual: "off" | "wave" | "spectrum" // the generic one's live view
+  shape: Shape // the generic one's window
 }
 export type Screenshot = { x: number; y: number; width: number; height: number }
 export type Hello = {

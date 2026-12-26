@@ -12,11 +12,11 @@ import pluck from "../examples/pluck.dsp" with { type: "text" }
 import tremolo from "../examples/tremolo.dsp" with { type: "text" }
 import type { Bundle, Kind } from "./compile"
 import type { CompileReply, CompileRequest } from "./compiler.worker"
+import starter from "./custom/starter.html" with { type: "text" }
 import { colours, faust } from "./faust-language"
 import { type AgentRequest, base64, type Control, host, type Phase, type UserContext } from "./host"
 import { setUpInterface } from "./interface"
 import { declared, setUpPublishing } from "./publish"
-import starter from "./starter.html" with { type: "text" }
 
 const byId = <T extends HTMLElement>(id: string) => {
   const element = document.getElementById(id)
@@ -229,8 +229,7 @@ let misplaced = "" // why the patch can't do its work in this plugin
 const bundles = new Map<number, { resolve: (bundle: Bundle) => void; reject: (error: Error) => void }>()
 
 function bundle(text: string, id: string): Promise<Bundle> {
-  const { view, ui: own } = ui.now()
-  const page = view === "custom" && own ? own : undefined
+  const page = ui.page() || undefined
   worker.postMessage({
     id: ++latest,
     source: text,
@@ -487,7 +486,8 @@ ui.onTurned((control) => {
   turned = { control, at: performance.now() }
 })
 ui.onChanged((now) => {
-  byId("graphics-kind").textContent = now.view === "custom" ? "Your own design" : "Sliders"
+  byId("graphics-kind").textContent =
+    now.view === "custom" ? "Your own design" : now.shape === "auto" ? "Sliders" : `Sliders, ${now.shape}`
   if (now.view === "custom" && !now.ui) return ui.write(starter)
   if (pageEditor.state.doc.toString() === now.ui) return
   clearTimeout(drawing)
@@ -581,7 +581,7 @@ const published = setUpPublishing(hello, {
     run()
   },
   licences: () => licences,
-  hasPage: () => ui.now().view === "custom" && Boolean(ui.now().ui),
+  hasPage: () => Boolean(ui.page()),
   bundle,
   hash: versionOf,
 })

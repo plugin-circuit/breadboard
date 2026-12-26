@@ -154,46 +154,54 @@ int main(int argc, char **argv) {
 		};
 		wait("the interface is restored", [&] { return js(web, "document.body.dataset.view + document.querySelectorAll('#custom iframe').length") == "custom1"; });
 		CHECK(js(web, "document.querySelector('meta[name=token]') === null") == "1", "the page keeps its secret");
-		click("#publish-button");
-		js(web, "for (const [name, value] of [['name', 'Beep'], ['author', 'Tester']]) { const f = document.querySelector(`#publish [name=${name}]`); "
-		        "f.value = value; f.dispatchEvent(new Event('input', {bubbles: true})) }; 0");
-		CHECK(js(web, "document.getElementById('publish-page').hidden") == "0", "says that the interface goes along");
-		fs::create_directories(home);
-		testwindow::saveTo(home / "custom.wclap.tar.gz");
-		click("[data-publish=export]");
-		wait("published", [&] { return fs::exists(home / "custom.wclap.tar.gz"); });
-		pump(0.3);
-		CHECK(unpack(home / "custom.wclap.tar.gz"));
+		for (const char *shape : {"own", "square"}) { // the agent's page, then our sliders in a shape
+			const bool own = !std::strcmp(shape, "own");
+			if (!own) {
+				js(web, "document.getElementById('publish').close(); document.querySelector('.tabs [data-view=generic]').click(); "
+				        "for (const [id, value] of [['visual', 'wave'], ['shape', 'square']]) { const s = document.getElementById(id); s.value = value; s.dispatchEvent(new Event('change')) }; 0");
+			}
+			click("#publish-button");
+			js(web, "for (const [name, value] of [['name', 'Beep'], ['author', 'Tester']]) { const f = document.querySelector(`#publish [name=${name}]`); "
+			        "f.value = value; f.dispatchEvent(new Event('input', {bubbles: true})) }; 0");
+			CHECK(js(web, "document.getElementById('publish-page').hidden") == "0", "says that the interface goes along");
+			fs::create_directories(home);
+			testwindow::saveTo(home / (std::string(shape) + ".wclap.tar.gz"));
+			click("[data-publish=export]");
+			wait("published", [&] { return fs::exists(home / (std::string(shape) + ".wclap.tar.gz")); });
+			pump(0.3);
+			CHECK(unpack(home / (std::string(shape) + ".wclap.tar.gz")));
 
-		// the published page, with a plugin that answers as the adapter does: half way up, then what the page sets
-		const std::string page = contents(home / "index.html");
-		CHECK(!page.empty(), "the bundle has the page");
-		std::string literal = "\""; // the page as a string in a script
-		for (char c : page) {
-			if (c == '"' || c == '\\') literal += '\\';
-			if (c == '\n') literal += "\\n";
-			else if (c == '\r') literal += "\\r";
-			else if (c == '<') literal += "\\x3c";
-			else literal += c;
+			// the published page, with a plugin that answers as the adapter does: half way up, then what the page sets
+			const std::string page = contents(home / "index.html");
+			CHECK(!page.empty(), "the bundle has the page");
+			CHECK(own || page.find("content=\"480x480\"") != std::string::npos, "it opens as a square");
+			std::string literal = "\""; // the page as a string in a script
+			for (char c : page) {
+				if (c == '"' || c == '\\') literal += '\\';
+				if (c == '\n') literal += "\\n";
+				else if (c == '\r') literal += "\\r";
+				else if (c == '<') literal += "\\x3c";
+				else literal += c;
+			}
+			literal += '"';
+			host = testwindow::show(std::string()+"<iframe width=600 height=380></iframe><script>const page = " + literal +
+				"; const got = []; let asked = 0;"
+				"const id = JSON.parse(/BREADBOARD_DESCRIPTION = (.*?\\});/s.exec(page)[1]).params.find(p => p.label === 'Level').id;"
+				"const frame = document.querySelector('iframe'); addEventListener('message', ({data}) => {"
+				"const d = new DataView(data);"
+				"if (d.getUint8(0) === 12) { const b = new ArrayBuffer(24 + 4 * 2048), s = new DataView(b); s.setUint8(0, 12); s.setUint8(1, 2); s.setUint32(4, 2048, true); s.setFloat64(8, 48000, true);"
+				"s.setFloat32(16, 0.5, true); s.setFloat32(20, 0.5, true); for (let i = 0; i < 2048; ++i) s.setFloat32(24 + 4 * i, 0.5 * Math.sin(2 * Math.PI * 64 * i / 2048), true); return frame.contentWindow.postMessage(b, '*') }"
+				"if (data.byteLength > 1) return got.push(d.getUint8(0) + ':' + (data.byteLength >= 5 ? d.getUint32(1, true) === id : ''));"
+				"++asked; const b = new ArrayBuffer(44), s = new DataView(b); s.setUint8(0, 1); s.setUint16(2, 1, true); s.setUint32(24, id, true); s.setFloat64(28, 0.25, true);"
+				"frame.contentWindow.postMessage(b, '*') }); frame.srcdoc = '<script>requestAnimationFrame = (f) => setTimeout(() => f(0), 16)<\\/script>' + page</script>", hostTimers);
+			wait("the published page asks its plugin", [&] { return js(host, "asked > 0 && frame.contentDocument.querySelector('input')?.value") == "0.25"; });
+			CHECK(js(host, "frame.contentDocument.querySelector('input').value") == "0.25", "and shows its value: %s", js(host, "frame.contentDocument.querySelector('input')?.value").c_str());
+			wait("it hears its plugin", [&] { return js(host, "{let heard = ''; frame.contentWindow.plugin.onState(s => { heard = s.wave ? [s.wave.length, s.levels[0], s.spectrum.indexOf(Math.max(...s.spectrum)), Math.round(Math.max(...s.spectrum)), s.sampleRate].join() : '' })(); heard}") == "2048,0.5,64,-6,48000"; });
+			CHECK(js(host, "frame.contentDocument.getElementById('scope').hidden") == "0", "and draws it");
+			js(host, "{const s = frame.contentDocument.querySelector('input'); s.onpointerdown(); s.value = 0.75; s.oninput(); s.onpointerup()}; 0");
+			wait("and turns it", [&] { return js(host, "got.length") == "3"; });
+			CHECK(js(host, "got.every(g => g.endsWith(':true'))") == "1", "%s", js(host, "got.join()").c_str());
 		}
-		literal += '"';
-		host = testwindow::show(std::string()+"<iframe width=600 height=380></iframe><script>const page = " + literal +
-			"; const got = []; let asked = 0;"
-			"const id = JSON.parse(/BREADBOARD_DESCRIPTION = (.*?\\});/s.exec(page)[1]).params.find(p => p.label === 'Level').id;"
-			"const frame = document.querySelector('iframe'); addEventListener('message', ({data}) => {"
-			"const d = new DataView(data);"
-			"if (d.getUint8(0) === 12) { const b = new ArrayBuffer(24 + 4 * 2048), s = new DataView(b); s.setUint8(0, 12); s.setUint8(1, 2); s.setUint32(4, 2048, true); s.setFloat64(8, 48000, true);"
-			"s.setFloat32(16, 0.5, true); s.setFloat32(20, 0.5, true); for (let i = 0; i < 2048; ++i) s.setFloat32(24 + 4 * i, 0.5 * Math.sin(2 * Math.PI * 64 * i / 2048), true); return frame.contentWindow.postMessage(b, '*') }"
-			"if (data.byteLength > 1) return got.push(d.getUint8(0) + ':' + (data.byteLength >= 5 ? d.getUint32(1, true) === id : ''));"
-			"++asked; const b = new ArrayBuffer(44), s = new DataView(b); s.setUint8(0, 1); s.setUint16(2, 1, true); s.setUint32(24, id, true); s.setFloat64(28, 0.25, true);"
-			"frame.contentWindow.postMessage(b, '*') }); frame.srcdoc = '<script>requestAnimationFrame = (f) => setTimeout(() => f(0), 16)<\\/script>' + page</script>", hostTimers);
-		wait("the published page asks its plugin", [&] { return js(host, "asked > 0 && frame.contentDocument.querySelector('input')?.value") == "0.25"; });
-		CHECK(js(host, "frame.contentDocument.querySelector('input').value") == "0.25", "and shows its value: %s", js(host, "frame.contentDocument.querySelector('input')?.value").c_str());
-		wait("it hears its plugin", [&] { return js(host, "{let heard = ''; frame.contentWindow.plugin.onState(s => { heard = s.wave ? [s.wave.length, s.levels[0], s.spectrum.indexOf(Math.max(...s.spectrum)), Math.round(Math.max(...s.spectrum)), s.sampleRate].join() : '' })(); heard}") == "2048,0.5,64,-6,48000"; });
-		CHECK(js(host, "frame.contentDocument.getElementById('scope').hidden") == "0", "and draws it");
-		js(host, "{const s = frame.contentDocument.querySelector('input'); s.onpointerdown(); s.value = 0.75; s.oninput(); s.onpointerup()}; 0");
-		wait("and turns it", [&] { return js(host, "got.length") == "3"; });
-		CHECK(js(host, "got.every(g => g.endsWith(':true'))") == "1", "%s", js(host, "got.join()").c_str());
 
 		gui->destroy(again.plugin);
 		h.stop();
