@@ -124,5 +124,5 @@ int main(int argc, char **argv) {
 	}
 	std::puts("ok");
 	std::fflush(stdout);
-	std::_Exit(0);
+	return 0; // not _Exit: the library must also survive the process's end, as in a DAW that quits
 }
