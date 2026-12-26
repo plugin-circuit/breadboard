@@ -469,12 +469,14 @@ const ABOUT: Record<string, string> = {
   Pluck: "A plucked string",
   "Dub Echo": "A delay that gets darker with each repeat",
   Tremolo: "Moves the volume up and down",
+  Arp: "Plays the notes of a chord one after the other",
+  Chord: "Plays a chord for each key",
 }
 const isKind = (text: string | undefined): text is Kind => text !== undefined && text in KINDS
 
 const hello = await host.hello()
 const PLUGINS: Record<Kind, string> = hello.embedded
-  ? { synth: "Plugin Circuit Synth", effect: "Plugin Circuit FX", midi: "Breadboard MIDI" }
+  ? { synth: "Plugin Circuit Synth", effect: "Plugin Circuit FX", midi: "Plugin Circuit MIDI" }
   : { synth: "Breadboard", effect: "Breadboard FX", midi: "Breadboard MIDI" }
 document.body.toggleAttribute("data-embedded", Boolean(hello.embedded))
 revision = hello.revision
@@ -539,7 +541,8 @@ for (const button of startDialog.querySelectorAll<HTMLButtonElement>("[data-kind
 }
 if (hello.embedded) {
   // the DAW track has settled the kind: choose what to start from
-  byId("start-title").textContent = `Start your ${hello.home === "synth" ? "synth" : "effect"} from`
+  byId("start-title").textContent =
+    `Start your ${{ synth: "synth", effect: "effect", midi: "MIDI effect" }[hello.home]} from`
   startDialog.querySelector(".kinds")?.replaceChildren(
     ...Object.entries(EXAMPLES[hello.home]).map(([name, code]) => {
       const button = document.createElement("button")
@@ -590,7 +593,7 @@ const dialog = byId<HTMLDialogElement>("connect")
 const windows = navigator.platform.startsWith("Win")
 const command = windows ? `"${hello.helper}"` : `'${hello.helper.replaceAll("'", "'\\''")}'`
 byId("instructions").textContent =
-  `Connect to Breadboard, the window where I'm writing an audio plugin in Faust on this computer.
+  `Connect to ${hello.embedded ? "Breadboard, the Build view of my Plugin Circuit window" : "Breadboard, the window"} where I'm writing an audio plugin in Faust on this computer.
 
 1. Run this in a terminal and read what it prints. It explains the tools${windows ? " (in PowerShell, put & in front of each command)" : ""}:
    ${command} guide
@@ -599,7 +602,7 @@ byId("instructions").textContent =
    ${command} call get_code
 3. Tell me in a sentence or two what the patch does, and ask what I'd like to change.
 
-Run get_context again before each request of mine, as I keep working in the window. It must stay open.
+Run get_context again before each request of mine, as I keep working in the window. It must stay open${hello.embedded ? " on Build" : ""}.
 The same program is an MCP server (stdio, no arguments). Offer to add it under the name "breadboard" for next time, but ask me before you change any settings. If you have no terminal, I need to add it for you.`
 byId("helper").textContent = hello.helper
 byId("config").textContent = JSON.stringify({ mcpServers: { breadboard: { command: hello.helper } } }, null, 2)

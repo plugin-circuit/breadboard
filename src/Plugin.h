@@ -10,13 +10,11 @@
 //
 // In a DAW there is one plugin for each kind of patch, as a track fixes what it takes. The app runs all three in one
 // window (`app_`): a test sound (Preview.h) plays what a MIDI effect sends, and feeds an audio effect from the keys.
-#include "AgentServer.h"
 #include "Editor.h"
-#include "Listen.h"
 #include "Notes.h"
 #include "Patch.h"
 #include "Preview.h"
-#include "Upload.h"
+#include "Workbench.h"
 
 #include <choc/containers/choc_SingleReaderSingleWriterFIFO.h>
 #include <choc/containers/choc_Value.h>
@@ -27,7 +25,7 @@
 
 namespace breadboard {
 
-class Plugin {
+class Plugin final : private Workbench::Instance {
 public:
 	static const clap_plugin_descriptor descriptors[3]; // by Kind
 
@@ -40,7 +38,7 @@ public:
 	void releaseNotes(); // the on-screen keyboard went away
 	void housekeeping(); // finishes loads, destroys retired patches
 	bool requestResize(uint32_t w, uint32_t h) { return hostGui_ && hostGui_->request_resize(host_, w, h); }
-	void serveAgent();   // answers AI agents (AgentServer.h)
+	void serveAgent() { workbench_.serveAgent(); }
 
 private:
 	struct Glue; // the CLAP C callbacks
@@ -60,14 +58,13 @@ private:
 	void publish(std::unique_ptr<Patch> patch);
 	plugincircuit::InnerHostCallbacks callbacks();
 	choc::value::Value poll(const choc::value::ValueView &args);
-	choc::value::Value describeInstance() const;
+	// for the workbench
+	choc::value::Value describe() const override;
+	std::string turn(const std::string &control, std::optional<double> value) override;
+	void play(uint32_t key, bool on) override;
+	bool takesNotes() const override { return home_ != Kind::Effect; }
 	choc::value::Value describeInterface() const;
 	choc::value::Value describeSong() const;
-	void takeScreenshot(const choc::value::ValueView &area);
-	std::string agentControl(const choc::value::ValueView &args);
-	std::string startListening(const choc::value::ValueView &args);
-	std::string publish(const std::string &command, const choc::value::ValueView &args);
-	void finishUpload();
 	void push(uint8_t kind, uint64_t generation, uint32_t index, double value);
 
 	// ---- audio thread ----
@@ -164,23 +161,8 @@ private:
 	std::atomic<bool> songPlays_{false}; // what the host last said, for agents
 	std::atomic<double> songTempo_{0};   // 0: it didn't say
 
-	// a recording for an agent: main -> audio through listenIn_, back through listenOut_ when full
-	std::atomic<Recording *> listenIn_{nullptr}, listenOut_{nullptr};
-	Recording *recording_ = nullptr; // audio thread
-	void record(const clap_audio_buffer *out, uint32_t frames);
-	struct Listening {
-		std::chrono::steady_clock::time_point release, giveUp;
-		std::vector<uint32_t> keys;
-	};
-	std::optional<Listening> listening_; // main thread
-	bool recorderBusy_ = false;          // main thread: a recording is out
-
-	std::unique_ptr<Upload> upload_;
-	std::optional<choc::value::Value> published_; // how an export or upload went, for the page's next poll
-	std::string publishedUrl_;
+	Workbench workbench_; // publishing and agents
 	std::unique_ptr<Editor> editor_;
-	std::unique_ptr<AgentServer> agent_;              // while the window is open: only the page can compile
-	std::optional<choc::value::Value> agentForPage_;  // the page's part of a request, fetched by its next poll
 };
 
 } // namespace breadboard

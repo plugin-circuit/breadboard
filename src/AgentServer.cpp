@@ -13,7 +13,9 @@ AgentServer::AgentServer() {
 	static std::atomic<int> counter{0};
 	const auto folder = agent::socketFolder();
 	if (folder.empty()) return;
-	path_ = folder + "/" + std::to_string(platform::processId()) + "-" + std::to_string(++counter);
+	// a DAW may hold several of our binaries (each format, Plugin Circuit too), and each counts for itself
+	const auto binary = (reinterpret_cast<std::uintptr_t>(&counter) >> 12) % 1000000;
+	path_ = folder + "/" + std::to_string(platform::processId()) + "-" + std::to_string(binary) + "-" + std::to_string(++counter);
 	agent::remove(path_); // left by a crashed process that had our number
 	const auto address = agent::addressOf(path_);
 	const auto listener = address ? agent::openSocket() : agent::kNoSocket;
@@ -62,7 +64,7 @@ std::string AgentServer::answerFor(const std::string &text) {
 	waiting_ = false;
 	request_.reset();
 	if (answer_) return *std::exchange(answer_, {});
-	return stop_ ? R"({"error":"The Breadboard window was closed"})" : R"({"error":"Breadboard didn't answer within 30 seconds"})";
+	return stop_ ? R"({"error":"The window was closed"})" : R"({"error":"The window didn't answer within 30 seconds"})";
 }
 
 std::optional<choc::value::Value> AgentServer::take() {

@@ -37,7 +37,7 @@ const char *const kModern = "2026-07-28";
 const std::vector<std::string> kLegacy = {"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"};
 
 const char *const kInstructions =
-	"Breadboard is an audio plugin that runs Faust code live in the user's DAW or its own app. Start each request with get_context: "
+	"Breadboard is an audio plugin that runs Faust code live in the user's DAW or its own app. It is also the Build view of the Plugin Circuit plugin. Start each request with get_context: "
 	"it says what the user sees and does right now, so you know what \"this\" means. Workflow: get_code, then set_code "
 	"with the whole new program and the version you read; a compile error leaves the last working patch playing, so fix it and "
 	"try again. Then use listen to check that it isn't silent, clipping or at the wrong pitch. The user hears every change at "
@@ -189,7 +189,7 @@ Value askChosen(const ValueView &arguments, const ValueView &request) {
 		std::vector<std::string> alive;
 		for (const auto &i : open)
 			if (ask(i, createObject({}, "command", "describe"))) alive.push_back(i);
-		if (alive.empty()) throw ToolError{"No Breadboard window is open. Ask the user to open Breadboard's window in their DAW, or the Breadboard app."};
+		if (alive.empty()) throw ToolError{"No Breadboard window is open. Ask the user to open Breadboard in their DAW or as an app, or to click Build in Plugin Circuit."};
 		if (alive.size() > 1) throw ToolError{"Several Breadboard windows are open: call list_instances and pass `instance`."};
 		instance = alive[0];
 	} else if (std::find(open.begin(), open.end(), instance) == open.end()) { // also keeps paths out

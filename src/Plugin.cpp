@@ -32,13 +32,7 @@ const char *nameOf(Kind kind) { return kind == Kind::Synth ? "synth" : kind == K
 // clap-wrapper's standalone, whose window has no track around it
 bool isApp(const clap_host *host) { return host->name && !std::strcmp(host->name, "CLAP-Wrapper-As-Standalone"); }
 
-// the bundle this code runs from: the host's name is the DAW's there
-bool isAudioUnit() { return platform::binary().parent_path().parent_path().parent_path().extension() == ".component"; }
-
-// who publishes, kept for the next time
-std::filesystem::path publisherFile() { return Paths::root() / "breadboard" / "publisher.json"; }
-
-constexpr clap_plugin_descriptor describe(const char *id, const char *name, const char *text, const char *const *features) {
+constexpr clap_plugin_descriptor descriptor(const char *id, const char *name, const char *text, const char *const *features) {
 	return {CLAP_VERSION_INIT, id, name, "Plugin Circuit", "", "", "", BREADBOARD_VERSION, text, features};
 }
 
@@ -47,14 +41,14 @@ constexpr float kCeiling = 2.0f; // +6 dBFS: feedback gone wrong while live codi
 } // namespace
 
 const clap_plugin_descriptor Plugin::descriptors[3] = {
-	describe("studio.plugincircuit.breadboard.synth", "Breadboard", "Write an instrument in Faust and play it", synthFeatures),
-	describe("studio.plugincircuit.breadboard.fx", "Breadboard FX", "Write an effect in Faust and hear it", fxFeatures),
-	describe("studio.plugincircuit.breadboard.midi", "Breadboard MIDI", "Write a MIDI effect in Faust and play through it", midiFeatures),
+	descriptor("studio.plugincircuit.breadboard.synth", "Breadboard", "Write an instrument in Faust and play it", synthFeatures),
+	descriptor("studio.plugincircuit.breadboard.fx", "Breadboard FX", "Write an effect in Faust and hear it", fxFeatures),
+	descriptor("studio.plugincircuit.breadboard.midi", "Breadboard MIDI", "Write a MIDI effect in Faust and play through it", midiFeatures),
 };
 
 // ---- lifetime ---------------------------------------------------------------------------------------------------
 
-Plugin::Plugin(const clap_host *host, Kind home) : host_(host), home_(home), app_(home == Kind::Synth && isApp(host)), silentOutput_(home == Kind::Midi && isAudioUnit()) {
+Plugin::Plugin(const clap_host *host, Kind home) : host_(host), home_(home), app_(home == Kind::Synth && isApp(host)), silentOutput_(home == Kind::Midi && platform::isAudioUnit()), workbench_(*this, host) {
 	plugin_ = vtable();
 	plugin_.desc = &descriptors[size_t(home)];
 	plugin_.plugin_data = this;
@@ -68,11 +62,8 @@ Plugin::Plugin(const clap_host *host, Kind home) : host_(host), home_(home), app
 }
 
 Plugin::~Plugin() {
-	agent_.reset();
+	workbench_.close();
 	editor_.reset();
-	delete listenIn_.exchange(nullptr);
-	delete listenOut_.exchange(nullptr);
-	delete recording_;
 	if (loader_.joinable()) loader_.join();
 	delete pending_.exchange(nullptr);
 	delete retired_.exchange(nullptr);
@@ -97,11 +88,13 @@ bool Plugin::activate(double sampleRate, uint32_t minFrames, uint32_t maxFrames)
 		return false;
 	}
 	active_ = true;
+	workbench_.setAudio(true, sampleRate);
 	return true;
 }
 
 void Plugin::deactivate() {
 	active_ = false;
+	workbench_.setAudio(false, sampleRate_);
 	swapNext_ = false;
 	delete retired_.exchange(nullptr);
 	if (auto *next = pending_.exchange(nullptr)) {
@@ -302,59 +295,6 @@ void Plugin::releaseNotes() {
 		if (std::exchange(uiHeld_[key], false)) push(UiEvent::NoteOff, 0, key, 0);
 }
 
-// ---- export and upload ------------------------------------------------------------------------------------------
-
-static choc::value::Value publisher() {
-	try {
-		std::ifstream in(publisherFile());
-		if (in) return choc::json::parse(std::string(std::istreambuf_iterator<char>(in), {}));
-	} catch (const std::exception &) {
-	}
-	return choc::value::createObject({});
-}
-
-std::string Plugin::publish(const std::string &command, const choc::value::ValueView &args) {
-	auto text = [&](const char *name) { return args[name].getWithDefault<std::string>(""); };
-	std::vector<uint8_t> bundle;
-	if (!choc::base64::decodeToContainer(bundle, text("bundle")) || bundle.empty()) return "The plugin didn't arrive whole";
-	if (!editor_) return "The window is closed";
-
-	std::error_code ec;
-	std::filesystem::create_directories(publisherFile().parent_path(), ec);
-	std::ofstream(publisherFile()) << choc::json::toString(choc::value::createObject({}, "author", text("author"), "user", text("user")));
-
-	if (command == "export") {
-		editor_->saveFile(text("fileName"), std::move(bundle), [this](const std::string &error, const std::string &path) {
-			published_ = choc::value::createObject({}, "error", error, "path", path);
-		});
-	} else {
-		if (upload_) return "An upload is still running";
-		upload_ = Upload::start({Paths::apiBase(), text("user"), text("meta"), std::move(bundle)});
-	}
-	return {};
-}
-
-void Plugin::finishUpload() {
-	if (!upload_) return;
-	const auto result = upload_->take();
-	if (!result) return;
-	upload_.reset();
-	std::string error, id;
-	if (result->status == 0) {
-		error = "Plugin Circuit doesn't answer at " + Paths::apiBase() + ": " + result->body;
-	} else {
-		try {
-			const auto body = choc::json::parse(result->body);
-			if (result->status == 201) id = body["plugins"][0]["id"].toString();
-			else error = body["error"].getWithDefault<std::string>("");
-		} catch (const std::exception &) {
-		}
-		if (id.empty() && error.empty()) error = "Plugin Circuit answered with status " + std::to_string(result->status);
-	}
-	if (error.empty()) publishedUrl_ = Paths::apiBase() + "/plugins/" + urlEncode(id);
-	published_ = choc::value::createObject({}, "error", error, "url", error.empty() ? publishedUrl_ : std::string());
-}
-
 choc::value::Value Plugin::request(const std::string &command, const choc::value::ValueView &args) {
 	auto text = [&](const char *name) { return args[name].getWithDefault<std::string>(""); };
 	auto number = [&](const char *name) { return args[name].getWithDefault<double>(0); };
@@ -363,16 +303,9 @@ choc::value::Value Plugin::request(const std::string &command, const choc::value
 	if (command == "hello") {
 		return choc::value::createObject({}, "home", std::string(nameOf(home_)), "app", app_, "firstTime", !std::exchange(opened_, true), "source", draft_, "interface", describeInterface(), "helper", platform::text(platform::helper()), "compiled",
 		                                 latest_ ? latest_->source : std::string(), "revision", int64_t(revision_), "version",
-		                                 std::string(BREADBOARD_VERSION), "api", Paths::apiBase(), "publisher", publisher());
+		                                 std::string(BREADBOARD_VERSION), "api", Paths::apiBase(), "publisher", Workbench::publisher());
 	}
-	if (command == "export" || command == "upload") {
-		if (const auto why = publish(command, args); !why.empty()) published_ = choc::value::createObject({}, "error", why);
-		return {};
-	}
-	if (command == "openPublished") {
-		if (editor_ && !publishedUrl_.empty()) editor_->openInBrowser(publishedUrl_);
-		return {};
-	}
+	if (workbench_.request(command, args)) return {};
 	if (command == "scope") {
 		std::array<float, kScope> samples;
 		const auto end = scopeAt_.load(std::memory_order_acquire);
@@ -385,8 +318,6 @@ choc::value::Value Plugin::request(const std::string &command, const choc::value
 		visual_ = text("visual");
 		shape_ = text("shape");
 		if (hostState_) hostState_->mark_dirty(host_);
-	} else if (command == "screenshot") {
-		takeScreenshot(args);
 	} else if (command == "draft") {
 		draft_ = text("source");
 		if (hostState_) hostState_->mark_dirty(host_);
@@ -409,20 +340,13 @@ choc::value::Value Plugin::request(const std::string &command, const choc::value
 			uiHeld_[key] = on;
 			push(on ? UiEvent::NoteOn : UiEvent::NoteOff, 0, key, number("velocity"));
 		}
-	} else if (command == "agentReply" && agent_) {
-		auto answer = describeInstance();
-		for (uint32_t i = 0; i < args.size(); ++i) {
-			const auto member = args.getObjectMemberAt(i);
-			answer.setMember(member.name, member.value);
-		}
-		agent_->reply(answer);
 	}
 	return {};
 }
 
 // ---- AI agents --------------------------------------------------------------------------------------------------
 
-choc::value::Value Plugin::describeInstance() const {
+choc::value::Value Plugin::describe() const {
 	auto out = choc::value::createObject({});
 	out.addMember("plugin", std::string(plugin_.desc->name));
 	out.addMember("kind", std::string(nameOf(latest_ ? latest_->kind : home_)));
@@ -445,98 +369,26 @@ choc::value::Value Plugin::describeSong() const {
 
 choc::value::Value Plugin::describeInterface() const { return choc::value::createObject({}, "ui", ui_, "view", view_, "visual", visual_, "shape", shape_); }
 
-void Plugin::takeScreenshot(const choc::value::ValueView &area) {
-	if (!editor_ || !agent_) return;
-	auto number = [&](const char *name) { return area[name].getWithDefault<double>(0); };
-	// not called once the window is gone, and the server lives as long as the window
-	editor_->snapshot(number("x"), number("y"), number("width"), number("height"), [this](std::vector<uint8_t> png) {
-		if (png.empty()) agent_->reply(choc::value::createObject({}, "error", "The window couldn't be captured"));
-		else agent_->reply(choc::value::createObject({}, "png", choc::base64::encodeToString(png.data(), png.size())));
-	});
-}
-
-std::string Plugin::agentControl(const choc::value::ValueView &args) {
+std::string Plugin::turn(const std::string &name, std::optional<double> wanted) {
 	if (!latest_) return "No patch is running";
-	const auto name = args["name"].getWithDefault<std::string>("");
 	for (uint32_t i = 0; i < latest_->controls.size(); ++i) {
 		const auto &c = latest_->controls[i];
 		if (c.name != name) continue;
-		const double value = std::clamp(args["value"].getWithDefault<double>(c.def), c.min, c.max);
+		const double value = std::clamp(wanted.value_or(c.def), c.min, c.max);
 		for (auto kind : {UiEvent::Begin, UiEvent::Update, UiEvent::End}) push(kind, generation_, i, value);
 		return {};
 	}
 	return "There is no control named \"" + name + "\"";
 }
 
-std::string Plugin::startListening(const choc::value::ValueView &args) {
-	if (!active_) return "The host isn't running audio";
-	if (recorderBusy_) return "A recording is still running";
-	const double seconds = std::clamp(args["seconds"].getWithDefault<double>(1), 0.2, 10.0);
-	auto recording = std::make_unique<Recording>();
-	recording->samples.resize(size_t(seconds * sampleRate_));
-	const auto now = std::chrono::steady_clock::now();
-	const auto after = [&](double s) { return now + std::chrono::milliseconds(int(s * 1000)); };
-	listening_ = Listening{after(seconds * 0.7), after(seconds + 3), {}};
-	if (const auto notes = args["notes"]; home_ != Kind::Effect && notes.isArray())
-		for (uint32_t i = 0; i < std::min(notes.size(), 16u); ++i)
-			if (const auto key = notes[i].getWithDefault<int64_t>(-1); key >= 0 && key < 128) {
-				listening_->keys.push_back(uint32_t(key));
-				uiHeld_[size_t(key)] = true;
-				push(UiEvent::NoteOn, 0, uint32_t(key), 0.8);
-			}
-	recorderBusy_ = true;
-	listenIn_.store(recording.release(), std::memory_order_release);
-	host_->request_process(host_);
-	return {};
-}
-
-void Plugin::serveAgent() {
-	if (!agent_) return;
-	auto fail = [&](const std::string &why) { agent_->reply(choc::value::createObject({}, "error", why)); };
-
-	const std::unique_ptr<Recording> done(listenOut_.exchange(nullptr, std::memory_order_acquire));
-	if (done) recorderBusy_ = false;
-	if (listening_) {
-		const auto now = std::chrono::steady_clock::now();
-		const bool over = done || now >= listening_->giveUp;
-		if (over || now >= listening_->release)
-			for (const auto key : std::exchange(listening_->keys, {}))
-				if (std::exchange(uiHeld_[key], false)) push(UiEvent::NoteOff, 0, key, 0);
-		if (over) {
-			listening_.reset();
-			if (done) {
-				agent_->reply(analyse(*done, sampleRate_));
-			} else {
-				if (auto *back = listenIn_.exchange(nullptr)) { // never picked up; else it comes back through listenOut_
-					delete back;
-					recorderBusy_ = false;
-				}
-				fail("The host isn't playing audio through this plugin");
-			}
-		}
-	}
-
-	const auto request = agent_->take();
-	if (!request || !request->isObject()) return;
-	const auto command = (*request)["command"].getWithDefault<std::string>("");
-	if (command == "describe") {
-		agent_->reply(describeInstance());
-	} else if (command == "get" || command == "set" || command == "context" || command == "getUi" || command == "setUi" || command == "screenshot") {
-		agentForPage_ = *request;
-	} else if (command == "control") {
-		const auto why = agentControl(*request);
-		if (why.empty()) agent_->reply(choc::value::createObject({}, "ok", true));
-		else fail(why);
-	} else if (command == "listen") {
-		if (const auto why = startListening(*request); !why.empty()) fail(why);
-	} else {
-		fail("Unknown command");
-	}
+void Plugin::play(uint32_t key, bool on) {
+	if (on) uiHeld_[key] = true;
+	else if (!std::exchange(uiHeld_[key], false)) return;
+	push(on ? UiEvent::NoteOn : UiEvent::NoteOff, 0, key, on ? 0.8 : 0);
 }
 
 choc::value::Value Plugin::poll(const choc::value::ValueView &args) {
 	housekeeping();
-	finishUpload();
 	auto out = choc::value::createObject({});
 	const auto count = latest_ ? uint32_t(latest_->controls.size()) : 0;
 	auto value = [&](uint32_t i) { return latest_->values[i].load(std::memory_order_relaxed); };
@@ -549,8 +401,7 @@ choc::value::Value Plugin::poll(const choc::value::ValueView &args) {
 	out.addMember("peak", choc::value::createArray(2, [&](uint32_t c) { return double(peak_[c].exchange(0, std::memory_order_relaxed)); }));
 	out.addMember("values", choc::value::createArray(count, value));
 	out.addMember("texts", choc::value::createArray(count, [&](uint32_t i) { return latest_->inner->paramText(latest_->controls[i].id, value(i)); }));
-	if (published_) out.addMember("published", *std::exchange(published_, {}));
-	if (agentForPage_) out.addMember("agent", *std::exchange(agentForPage_, {}));
+	workbench_.addTo(out);
 	if (uint64_t(args["revision"].getWithDefault<int64_t>(0)) != revision_) {
 		out.addMember("source", draft_);
 		out.addMember("interface", describeInterface());
@@ -648,8 +499,7 @@ void Plugin::sendNote(const clap_event_header *h) {
 
 	if (const auto n = noteOf(h)) {
 		sent_.apply(*n);
-		if (recording_ && recording_->noteCount < recording_->notes.size())
-			recording_->notes[recording_->noteCount++] = {recording_->used + h->time, n->key, n->velocity};
+		workbench_.sent(n->key, n->velocity, h->time);
 	}
 	if (app_) preview_.add(&e.header);
 	else if (home_ == Kind::Midi && out_) out_->try_push(out_, &e.header);
@@ -757,23 +607,6 @@ void Plugin::flush(const clap_input_events *in, const clap_output_events *out) {
 	out_ = nullptr;
 }
 
-void Plugin::record(const clap_audio_buffer *out, uint32_t frames) {
-	if (!recording_) return;
-	auto &r = *recording_;
-	r.audio = out != nullptr;
-	const auto n = std::min<size_t>(frames, r.samples.size() - r.used);
-	if (out) {
-		const float scale = out->channel_count ? 1.0f / float(out->channel_count) : 0;
-		for (size_t i = 0; i < n; ++i) {
-			float sum = 0;
-			for (uint32_t c = 0; c < out->channel_count; ++c) sum += out->data32[c][i];
-			r.samples[r.used + i] = sum * scale;
-		}
-	}
-	r.used += n;
-	if (r.used == r.samples.size()) listenOut_.store(std::exchange(recording_, nullptr), std::memory_order_release);
-}
-
 void Plugin::show(const clap_audio_buffer *out, uint32_t frames) {
 	if (!out || !out->channel_count) return;
 	const float scale = 1.0f / float(out->channel_count);
@@ -814,7 +647,7 @@ clap_process_status Plugin::process(const clap_process *p) {
 	songPlays_.store(transport && (transport->flags & CLAP_TRANSPORT_IS_PLAYING), std::memory_order_relaxed);
 	songTempo_.store(transport && (transport->flags & CLAP_TRANSPORT_HAS_TEMPO) ? transport->tempo : 0, std::memory_order_relaxed);
 	out_ = p->out_events;
-	if (!recording_) recording_ = listenIn_.exchange(nullptr, std::memory_order_acquire);
+	workbench_.beginBlock();
 
 	// a waiting patch: this block fades the old one out, the next starts the new one
 	events_.clear();
@@ -869,7 +702,7 @@ clap_process_status Plugin::process(const clap_process *p) {
 		if (c < 2 && peak > peak_[c].load(std::memory_order_relaxed)) peak_[c].store(peak, std::memory_order_relaxed);
 	}
 	if (!fadeOut) fadeIn_ = false;
-	record(out, frames);
+	workbench_.endBlock(outData, outChannels, frames);
 	show(out, frames);
 	return CLAP_PROCESS_CONTINUE;
 }
@@ -938,11 +771,11 @@ struct Plugin::Glue {
 		.create = [](const clap_plugin *p, const char *api, bool floating) {
 			if (floating || std::strcmp(api, Editor::windowApi()) != 0) return false;
 			of(p).editor_ = Editor::create(of(p));
-			if (of(p).editor_) of(p).agent_ = std::make_unique<AgentServer>();
+			if (of(p).editor_) of(p).workbench_.open(of(p).editor_->system.get());
 #if defined(__linux__)
 			const auto *timers = static_cast<const clap_host_timer_support *>(of(p).host_->get_extension(of(p).host_, CLAP_EXT_TIMER_SUPPORT));
 			if (of(p).editor_ && (!timers || !timers->register_timer(of(p).host_, 16, &of(p).pumpTimer_))) {
-				of(p).agent_.reset();
+				of(p).workbench_.close();
 				of(p).editor_.reset(); // nothing would ever draw it
 			}
 #endif
@@ -954,10 +787,7 @@ struct Plugin::Glue {
 				if (const auto *timers = static_cast<const clap_host_timer_support *>(of(p).host_->get_extension(of(p).host_, CLAP_EXT_TIMER_SUPPORT)))
 					timers->unregister_timer(of(p).host_, of(p).pumpTimer_);
 #endif
-			of(p).agent_.reset();
-			of(p).agentForPage_.reset();
-			of(p).upload_.reset();
-			of(p).published_.reset();
+			of(p).workbench_.close();
 			of(p).editor_.reset();
 		},
 		.set_scale = [](const clap_plugin *p, double scale) {

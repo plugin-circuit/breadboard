@@ -1,13 +1,13 @@
 #pragma once
 // The plugin's window: a webview showing the page in platform::resources(), which holds the code editor and the Faust
 // compiler. Main thread only.
+#include "PageWindow.h"
+
 #include <clap/clap.h>
 
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string>
-#include <vector>
 
 namespace breadboard {
 
@@ -26,13 +26,7 @@ public:
 	virtual void setScale(double) {}            // the host's idea of it
 	virtual void pump() {} // Linux: from the host's timer, runs the window's events
 
-	// Asks where to save. `done` gets an error, or the path, or neither when the user cancelled; not called once the
-	// window is gone.
-	using Saved = std::function<void(const std::string &error, const std::string &path)>;
-	virtual void saveFile(const std::string &name, std::vector<uint8_t> data, Saved done) = 0;
-	// A PNG of part of the page, empty if it failed; not called once the window is gone.
-	virtual void snapshot(double x, double y, double width, double height, std::function<void(std::vector<uint8_t> png)> done) = 0;
-	virtual void openInBrowser(const std::string &url) = 0;
+	std::unique_ptr<PageWindow> system; // while the page is there
 
 	static constexpr uint32_t kWidth = 980, kHeight = 640, kMinWidth = 640, kMinHeight = 400;
 	uint32_t width = kWidth, height = kHeight; // as the host counts

@@ -28,6 +28,7 @@ public:
 	~MacEditor() override {
 		timer = {};
 		plugin.releaseNotes();
+		system.reset();
 		web.reset();
 		[container removeFromSuperview];
 	}
@@ -43,6 +44,7 @@ public:
 		view.frame = container.bounds;
 		view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 		[container addSubview:view];
+		system = PageWindow::create(web->getViewHandle());
 		timer = choc::messageloop::Timer(50, [this] {
 			plugin.housekeeping(); // some hosts are slow to answer request_callback
 			plugin.serveAgent();
@@ -63,44 +65,11 @@ public:
 	}
 	void setVisible(bool visible) override { container.hidden = !visible; }
 
-	void saveFile(const std::string &name, std::vector<uint8_t> data, Saved done) override {
-		NSSavePanel *panel = [NSSavePanel savePanel];
-		panel.nameFieldStringValue = @(name.c_str());
-		NSData *contents = [NSData dataWithBytes:data.data() length:data.size()];
-		std::weak_ptr<bool> open = alive;
-		[panel beginWithCompletionHandler:^(NSModalResponse response) {
-			std::string problem, path;
-			if (response == NSModalResponseOK) {
-				NSError *error = nil;
-				if ([contents writeToURL:panel.URL options:NSDataWritingAtomic error:&error]) path = panel.URL.path.UTF8String;
-				else problem = error.localizedDescription.UTF8String;
-			}
-			if (!open.expired()) done(problem, path);
-		}];
-	}
-	void snapshot(double x, double y, double w, double h, std::function<void(std::vector<uint8_t>)> done) override {
-		auto *configuration = [WKSnapshotConfiguration new];
-		configuration.rect = NSMakeRect(x, y, w, h);
-		std::weak_ptr<bool> open = alive;
-		[(__bridge WKWebView *)web->getViewHandle() takeSnapshotWithConfiguration:configuration
-		                                                        completionHandler:^(NSImage *image, NSError *) {
-			                                                        if (open.expired()) return;
-			                                                        NSData *tiff = image.TIFFRepresentation;
-			                                                        NSData *png = tiff ? [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
-			                                                        const auto *bytes = static_cast<const uint8_t *>(png.bytes);
-			                                                        done(png ? std::vector<uint8_t>(bytes, bytes + png.length) : std::vector<uint8_t>());
-		                                                        }];
-	}
-	void openInBrowser(const std::string &url) override {
-		if (NSURL *address = [NSURL URLWithString:@(url.c_str())]) [NSWorkspace.sharedWorkspace openURL:address];
-	}
-
 private:
 	Plugin &plugin;
 	std::unique_ptr<choc::ui::WebView> web;
 	BreadboardContainerView *container = nil;
 	choc::messageloop::Timer timer;
-	std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 };
 
 } // namespace

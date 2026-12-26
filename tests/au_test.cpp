@@ -1,6 +1,7 @@
 // The AUs as Logic runs them, straight from the bundle: nothing is installed, no audio device is opened. No patch is loaded,
 // so notes and sound pass through.
-// breadboard-au-test <Breadboard.component>
+// breadboard-au-test <Breadboard.component> <its binary> <the synth's place in the list> <the effect's> <the MIDI effect's>
+// Plugin Circuit runs it on its own, too.
 #include <AudioToolbox/AudioToolbox.h>
 
 #include <dlfcn.h>
@@ -59,15 +60,15 @@ static float render(AudioUnit unit, double at) {
 }
 
 int main(int argc, char **argv) {
-	CHECK(argc == 2);
-	void *library = dlopen((std::string(argv[1]) + "/Contents/MacOS/Breadboard").c_str(), RTLD_NOW);
+	CHECK(argc == 6);
+	void *library = dlopen((std::string(argv[1]) + "/Contents/MacOS/" + argv[2]).c_str(), RTLD_NOW);
 	CHECK(library, "%s", dlerror());
 
-	auto synth = open(library, 0, kAudioUnitType_MusicDevice, 'BbSy');
+	auto synth = open(library, std::atoi(argv[3]), kAudioUnitType_MusicDevice, 'BbSy');
 	CHECK(AudioUnitInitialize(synth) == noErr);
 	CHECK(render(synth, 0) == 0, "silent without a patch");
 
-	auto effect = open(library, 1, kAudioUnitType_Effect, 'BbFx');
+	auto effect = open(library, std::atoi(argv[4]), kAudioUnitType_Effect, 'BbFx');
 	const AURenderCallbackStruct input{[](void *, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32, UInt32 frames, AudioBufferList *data) -> OSStatus {
 		for (UInt32 b = 0; b < data->mNumberBuffers; ++b)
 			for (UInt32 i = 0; i < frames; ++i) static_cast<float *>(data->mBuffers[b].mData)[i] = 0.25f;
@@ -79,7 +80,7 @@ int main(int argc, char **argv) {
 	const float passed = render(effect, kFrames);
 	CHECK(std::abs(passed - 0.25f) < 1e-4f, "the track's sound passes: %f", passed);
 
-	auto midi = open(library, 2, kAudioUnitType_MIDIProcessor, 'BbMi');
+	auto midi = open(library, std::atoi(argv[5]), kAudioUnitType_MIDIProcessor, 'BbMi');
 	const AUMIDIOutputCallbackStruct output{[](void *, const AudioTimeStamp *, UInt32, const MIDIPacketList *list) -> OSStatus {
 		const MIDIPacket *p = &list->packet[0];
 		for (UInt32 i = 0; i < list->numPackets; ++i, p = MIDIPacketNext(p)) sent.emplace_back(p->data, p->data + p->length);

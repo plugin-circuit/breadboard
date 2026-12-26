@@ -80,6 +80,8 @@ fs::path helper() {
 #endif
 }
 
+bool isAudioUnit() { return binary().parent_path().parent_path().parent_path().extension() == ".component"; }
+
 int processId() {
 #if defined(_WIN32)
 	return int(GetCurrentProcessId());

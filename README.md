@@ -83,7 +83,7 @@ reach the rest of the window. The native side answers only requests with a secre
 ## Agents (MCP)
 
 Any AI agent on the same computer that speaks [MCP](https://modelcontextprotocol.io) over stdio can work on the patch in an
-open Breadboard window. "Agents" in the window copies instructions the user pastes into the agent, which then connects by
+open Breadboard window. Plugin Circuit's Build view is one too, as long as it is shown. "Agents" in the window copies instructions the user pastes into the agent, which then connects by
 itself; the MCP command and its JSON are under "Details". The program is `breadboard-mcp`, in `Contents/MacOS` of every
 bundle, on Windows and Linux in `Breadboard.resources`. Without arguments it is an MCP server. An agent with a terminal needs no setup: `breadboard-mcp guide` explains the
 tools, `breadboard-mcp call <tool> [name=value]...` runs one.
@@ -106,6 +106,8 @@ tools, `breadboard-mcp call <tool> [name=value]...` runs one.
   in `/tmp/plugincircuit-breadboard-<uid>/` (Windows: `%LOCALAPPDATA%\Breadboard\windows`), which only this user can open
   (`src/AgentSocket.h`).
 - The window must be open: the compiler runs in its page.
+- Agents and publishing are in `src/Workbench.h`, saving files and pictures of the page in `src/PageWindow.h`: Plugin Circuit
+  compiles the same files.
 - It speaks MCP 2026-07-28 and the older versions with an `initialize` handshake.
 - Agents that only run on the web can't launch it; they would need a hosted relay.
 - A DAW that sandboxes its plugins may block the socket; the app is unaffected. Not tested in DAWs yet.

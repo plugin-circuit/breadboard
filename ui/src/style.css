@@ -559,6 +559,6 @@ summary {
   color: var(--c-bg);
 }
 /* a view of Plugin Circuit */
-[data-embedded] :is(h1, #agents, #publish-button) {
+[data-embedded] h1 {
   display: none;
 }

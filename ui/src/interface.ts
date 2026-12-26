@@ -257,7 +257,8 @@ export function setUpInterface(options: { levels: () => [number, number]; canPla
     screenshot(what: string): Screenshot {
       const area = what === "window" ? document.body : get("interface")
       const { x, y, width, height } = area.getBoundingClientRect()
-      return { x, y, width, height }
+      const frame = window.frameElement?.getBoundingClientRect() // inside Plugin Circuit: where we are on its page
+      return { x: x + (frame?.x ?? 0), y: y + (frame?.y ?? 0), width, height }
     },
   }
 }
